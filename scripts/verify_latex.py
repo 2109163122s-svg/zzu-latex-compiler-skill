@@ -63,6 +63,8 @@ def verify(inv: dict, draft: dict, compile_rec: dict | None = None, strict: bool
             fp = os.path.join(fixed_dir, f["rel_path"])
             if os.path.exists(fp):
                 fixed_parsed.append(ingest_latex.parse_tex_file(fp, fixed_dir))
+        if not fixed_parsed:
+            errors.append({"code": "empty_fixed_sources", "detail": f"No .tex files found in fixed_dir: {fixed_dir}"})
     elif isinstance(draft.get("fixed_files"), list):
         fixed_parsed = draft["fixed_files"]
 
@@ -90,11 +92,16 @@ def verify(inv: dict, draft: dict, compile_rec: dict | None = None, strict: bool
             errors.append({"code": "duplicate_package_load", "package": pkg_name,
                            "detail": f"Package '{pkg_name}' loaded {len(occs)} times in preamble"})
 
-    # Unresolved bibliography wiring
+    # Unresolved bibliography wiring & missing \bibliographystyle
     has_any_cites = any(ff.get("cites") for ff in fixed_parsed)
     has_any_bib_cmd = any(ff.get("has_bibliography_cmd") or re.search(r"\\(?:bibliography|addbibresource|printbibliography)\b|\\begin\{thebibliography\}", "\n".join(x["text"] for x in ff.get("lines", []))) for ff in fixed_parsed)
     if has_any_cites and not has_any_bib_cmd:
         errors.append({"code": "unresolved_bibliography", "detail": "Project uses \\cite{...} without \\bibliography, \\addbibresource, or thebibliography"})
+    else:
+        has_bib = any(ff.get("has_bib_cmd") or re.search(r"\\bibliography\{", "\n".join(x["text"] for x in ff.get("lines", []))) for ff in fixed_parsed)
+        has_style = any(ff.get("has_bibstyle_cmd") or ff.get("has_biblatex_cmd") or re.search(r"\\(?:bibliographystyle|addbibresource|printbibliography)\b|\\begin\{thebibliography\}", "\n".join(x["text"] for x in ff.get("lines", []))) for ff in fixed_parsed)
+        if has_bib and not has_style:
+            errors.append({"code": "missing_bibliographystyle", "detail": "\\bibliography{...} used without \\bibliographystyle{...}"})
 
     # Package conflicts
     for c in rules.get("package_conflicts", []):

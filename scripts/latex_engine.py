@@ -119,6 +119,11 @@ def check_env_and_braces(lines: list[dict], rel_path: str) -> list[dict]:
         for em in END_RE.finditer(code):
             ename = em.group(1)
             if ename in ("tabular", "tabular*") and tab_col_stack:
+                if tab_row_buf:
+                    joined = " ".join(tab_row_buf)
+                    res = evaluate_tabular_row(joined, tab_col_stack[-1], rel_path, tab_row_start or lno)
+                    if res:
+                        diags.append(res)
                 tab_col_stack.pop()
                 tab_row_buf.clear()
                 tab_row_start = None
@@ -143,10 +148,9 @@ def check_env_and_braces(lines: list[dict], rel_path: str) -> list[dict]:
                 tab_row_buf.append(code)
                 if "\\\\" in code:
                     joined = " ".join(tab_row_buf)
-                    if "&" in joined:
-                        res = evaluate_tabular_row(joined, tab_col_stack[-1], rel_path, tab_row_start)
-                        if res:
-                            diags.append(res)
+                    res = evaluate_tabular_row(joined, tab_col_stack[-1], rel_path, tab_row_start)
+                    if res:
+                        diags.append(res)
                     tab_row_buf.clear()
                     tab_row_start = None
 
@@ -284,6 +288,14 @@ def cmd_diagnose(inv_path: str, out_path: str) -> int:
                       "bib_files": bib_files,
                       "root_cause": "Project uses \\cite{...} without \\bibliography, \\addbibresource, or thebibliography",
                       "suggested_fix": f"Insert \\bibliographystyle{{plain}} and \\bibliography{{{os.path.splitext(bib_files[0])[0]}}} before \\end{{document}}" if bib_files else "Provide a .bib file and \\bibliography{...}"})
+    elif any(f.get("has_bib_cmd") for f in inv.get("files", [])) and not any(f.get("has_bibstyle_cmd") or f.get("has_biblatex_cmd") for f in inv.get("files", [])):
+        for f in inv.get("files", []):
+            if f.get("has_bib_cmd"):
+                bib_ln = next((ln["line"] for ln in f.get("lines", []) if "\\bibliography{" in strip_comment(ln["text"])), 1)
+                diags.append({"file": f["rel_path"], "line": bib_ln, "code": "missing_bibliographystyle", "severity": "error",
+                              "root_cause": "\\bibliography{...} used without \\bibliographystyle{...} (bibtex will fail with 'found no \\bibstyle command')",
+                              "suggested_fix": "Insert \\bibliographystyle{plain} before \\bibliography{...}"})
+                break
 
     # Missing custom .cls check
     if doc_cls:
@@ -413,6 +425,14 @@ def cmd_fix(inv_path: str, diag_path: str, out_dir: str, draft_path: str) -> int
                              f"Added \\bibliographystyle{{plain}} and \\bibliography{{{stem}}} so \\cite keys resolve")
                 else:
                     unresolved.append(d)
+            elif d["code"] == "missing_bibliographystyle":
+                idx = d["line"] - 1
+                if 0 <= idx < len(lines):
+                    orig = lines[idx]
+                    upd = "\\bibliographystyle{plain}\n" + orig
+                    lines[idx] = upd
+                    rec_file(d["line"], orig, upd, "missing_bibliographystyle",
+                             "Inserted \\bibliographystyle{plain} before \\bibliography{...}")
             elif d["code"] in ("unbalanced_braces", "unresolved_ref_key", "unresolved_cite_key", "missing_asset_or_cls", "duplicate_label", "table_columns_unverifiable"):
                 unresolved.append(d)
 

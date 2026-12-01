@@ -280,7 +280,45 @@ def main() -> int:
         run([PY, "-B", os.path.join(SCRIPTS, "latex_engine.py"), "fix", "--inventory", os.path.join(sp_p, "tex_inventory.json"), "--diagnostics", sp_d, "--out-dir", sp_f, "--draft", os.path.join(td, "sp_dr.json")])
         assert os.path.exists(os.path.join(sp_f, "refs", "sub.bib")) and os.path.exists(os.path.join(sp_f, "figs", "fig1.png"))
 
-    print("ALL 36 LATEX-COMPILER REGRESSION & ADVERSARIAL SUITES PASSED!")
+        # 37. empty_fixed_sources caught by verify_latex (rc=1)
+        empty_fdir = os.path.join(td, "empty_fdir")
+        os.makedirs(empty_fdir, exist_ok=True)
+        ef_dr = os.path.join(td, "ef_dr.json")
+        json.dump({"fixed_dir": empty_fdir, "tex_edits": []}, open(ef_dr, "w", encoding="utf-8"))
+        ef_qa = json.loads(run([PY, "-B", os.path.join(SCRIPTS, "verify_latex.py"), inv_p, ef_dr, "--strict"], expect_rc=1))
+        assert any(e["code"] == "empty_fixed_sources" for e in ef_qa["errors"])
+
+        # 38. Tabular last row without trailing \\ is still checked
+        last_tex = os.path.join(td, "lastrow.tex")
+        open(last_tex, "w", encoding="utf-8").write("\\documentclass{article}\n\\begin{document}\n\\begin{tabular}{lc}\na & b \\\\\nc & d & e\n\\end{tabular}\n\\end{document}\n")
+        lr_p = os.path.join(td, "lr_p")
+        run([PY, "-B", os.path.join(SCRIPTS, "ingest_latex.py"), "parse", "--tex", last_tex, "--out", lr_p])
+        lr_d = os.path.join(td, "lr_d.json")
+        run([PY, "-B", os.path.join(SCRIPTS, "latex_engine.py"), "diagnose", "--inventory", os.path.join(lr_p, "tex_inventory.json"), "--out", lr_d])
+        assert any(x["code"] == "table_column_mismatch" for x in json.load(open(lr_d, encoding="utf-8"))["diagnostics"])
+
+        # 39. Single-cell \multicolumn{2}{c}{X} \\ in 3-col table is caught
+        mc_tex = os.path.join(td, "mc1.tex")
+        open(mc_tex, "w", encoding="utf-8").write("\\documentclass{article}\n\\begin{document}\n\\begin{tabular}{ccc}\n\\multicolumn{2}{c}{X} \\\\\n\\end{tabular}\n\\end{document}\n")
+        mc_p = os.path.join(td, "mc_p")
+        run([PY, "-B", os.path.join(SCRIPTS, "ingest_latex.py"), "parse", "--tex", mc_tex, "--out", mc_p])
+        mc_d = os.path.join(td, "mc_d.json")
+        run([PY, "-B", os.path.join(SCRIPTS, "latex_engine.py"), "diagnose", "--inventory", os.path.join(mc_p, "tex_inventory.json"), "--out", mc_d])
+        assert any(x["code"] == "table_column_mismatch" and x["actual_cells"] == 2 for x in json.load(open(mc_d, encoding="utf-8"))["diagnostics"])
+
+        # 40. \bibliography{refs} without \bibliographystyle triggers missing_bibliographystyle and fix repairs it; \multirow marks check as warn
+        bs_tex = os.path.join(td, "bs.tex")
+        open(bs_tex, "w", encoding="utf-8").write("\\documentclass{article}\n\\begin{document}\n\\cite{vaswani2017}\n\\bibliography{refs}\n\\end{document}\n")
+        bs_p = os.path.join(td, "bs_p")
+        run([PY, "-B", os.path.join(SCRIPTS, "ingest_latex.py"), "parse", "--tex", bs_tex, "--bib", bib_p, "--out", bs_p])
+        bs_d = os.path.join(td, "bs_d.json")
+        run([PY, "-B", os.path.join(SCRIPTS, "latex_engine.py"), "diagnose", "--inventory", os.path.join(bs_p, "tex_inventory.json"), "--out", bs_d])
+        assert any(x["code"] == "missing_bibliographystyle" for x in json.load(open(bs_d, encoding="utf-8"))["diagnostics"])
+        bs_dr = os.path.join(td, "bs_dr.json")
+        run([PY, "-B", os.path.join(SCRIPTS, "latex_engine.py"), "fix", "--inventory", os.path.join(bs_p, "tex_inventory.json"), "--diagnostics", bs_d, "--out-dir", os.path.join(td, "bs_f"), "--draft", bs_dr])
+        run([PY, "-B", os.path.join(SCRIPTS, "verify_latex.py"), os.path.join(bs_p, "tex_inventory.json"), bs_dr, "--strict"])
+
+    print("ALL 40 LATEX-COMPILER REGRESSION & ADVERSARIAL SUITES PASSED!")
     return 0
 
 

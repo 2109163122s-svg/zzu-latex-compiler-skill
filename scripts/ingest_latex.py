@@ -150,6 +150,9 @@ def parse_tex_file(path: str, base_dir: str) -> dict:
             re.search(r"\\(?:bibliography|addbibresource|printbibliography)\b|\\begin\{thebibliography\}", strip_comment(ln))
             for ln in lines
         ),
+        "has_bib_cmd": any(re.search(r"\\bibliography\{", strip_comment(ln)) for ln in lines),
+        "has_bibstyle_cmd": any(re.search(r"\\bibliographystyle\{", strip_comment(ln)) for ln in lines),
+        "has_biblatex_cmd": any(re.search(r"\\(?:addbibresource|printbibliography)\b|\\begin\{thebibliography\}", strip_comment(ln)) for ln in lines),
     }
 
 
