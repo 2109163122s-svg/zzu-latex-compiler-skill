@@ -24,20 +24,108 @@ TABULAR_RE = re.compile(r"\\begin\{tabular\*?\}(?:\{[^}]*\})?\{([^}]+)\}")
 
 
 def strip_comment(line: str) -> str:
+    # Neutralize inline \verb|...| first so %, $, {, } inside \verb never trigger false positives
+    s = re.sub(r"\\verb\*?([^a-zA-Z0-9\s]).*?\1", lambda m: " " * len(m.group(0)), line)
     out = []
-    for i, ch in enumerate(line):
-        if ch == "%" and (i == 0 or line[i - 1] != "\\"):
+    for i, ch in enumerate(s):
+        if ch == "%" and (i == 0 or s[i - 1] != "\\"):
             break
         out.append(ch)
     return "".join(out)
 
 
+def _strip_brace_group(s: str, start_brace: int) -> int:
+    """Return index just after matching '}' starting at s[start_brace] == '{'."""
+    depth = 0
+    i = start_brace
+    while i < len(s):
+        if s[i] == "{" and (i == 0 or s[i - 1] != "\\"):
+            depth += 1
+        elif s[i] == "}" and (i == 0 or s[i - 1] != "\\"):
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return len(s)
+
+
+def extract_tabular_spec(code: str) -> str | None:
+    """Extract column spec from \\begin{tabular}{spec}, \\begin{tabular*}{w}{spec}, or \\begin{tabularx}{w}{spec}."""
+    m = re.search(r"\\begin\{(tabular\*?|tabularx|longtable)\}", code)
+    if not m:
+        return None
+    ename = m.group(1)
+    pos = m.end()
+    # Skip optional [pos] argument
+    while pos < len(code) and code[pos].isspace():
+        pos += 1
+    if pos < len(code) and code[pos] == "[":
+        eb = code.find("]", pos)
+        if eb != -1:
+            pos = eb + 1
+    # tabular* and tabularx take a {width} brace group before {spec}
+    if ename in ("tabular*", "tabularx"):
+        while pos < len(code) and code[pos].isspace():
+            pos += 1
+        if pos < len(code) and code[pos] == "{":
+            pos = _strip_brace_group(code, pos)
+    while pos < len(code) and code[pos].isspace():
+        pos += 1
+    if pos < len(code) and code[pos] == "{":
+        end_p = _strip_brace_group(code, pos)
+        return code[pos + 1 : end_p - 1]
+    return None
+
+
 def count_tabular_cols(spec: str) -> int:
-    """Count declared columns in a tabular column specification (e.g. 'lcc', '|p{3cm}|r|')."""
-    s = re.sub(r"@\{[^}]*\}", "", spec)
-    s = re.sub(r"[pPmMbB]\{[^}]*\}", "X", s)
-    s = re.sub(r"\*\{(\d+)\}\{([^}]+)\}", lambda m: m.group(2) * int(m.group(1)), s)
-    return len(re.findall(r"[lcrX]", s))
+    """Count declared columns in a tabular spec supporting nested p{}, @{}, !{}, >{}, <{}, *{n}{}, S/X."""
+    # Expand *{n}{subspec} iteratively (supports single-level or nested repeats)
+    s = spec
+    for _ in range(3):
+        m = re.search(r"\*\{(\d+)\}\{", s)
+        if not m:
+            break
+        n = int(m.group(1))
+        b_start = m.end() - 1
+        b_end = _strip_brace_group(s, b_start)
+        inner = s[b_start + 1 : b_end - 1]
+        s = s[: m.start()] + (inner * n) + s[b_end:]
+
+    out_cols = 0
+    i = 0
+    while i < len(s):
+        ch = s[i]
+        if ch in "@!><":
+            i += 1
+            while i < len(s) and s[i].isspace():
+                i += 1
+            if i < len(s) and s[i] == "{":
+                i = _strip_brace_group(s, i)
+            continue
+        if ch in "pPmMbBwW":
+            # w{align}{width} has two brace groups; p/m/b have one
+            n_grp = 2 if ch in "wW" else 1
+            i += 1
+            for _ in range(n_grp):
+                while i < len(s) and s[i].isspace():
+                    i += 1
+                if i < len(s) and s[i] == "{":
+                    i = _strip_brace_group(s, i)
+            out_cols += 1
+            continue
+        if ch in "lcrXSs":
+            out_cols += 1
+            i += 1
+            if ch in "Ss" and i < len(s) and s[i] == "[":
+                eb = s.find("]", i)
+                i = (eb + 1) if eb != -1 else len(s)
+            continue
+        if ch in " |\t\r\n":
+            i += 1
+            continue
+        # Unrecognized custom \newcolumntype letter -> return 0 (unverifiable, do not false-positive!)
+        return 0
+    return out_cols
 
 
 def count_row_ampersands(row: str) -> int:
@@ -122,13 +210,15 @@ def check_env_and_braces(lines: list[dict], rel_path: str) -> list[dict]:
             para_dollar_line = None
             continue
 
-        # Count single inline $ (excluding \$ and $$)
-        no_esc_d = re.sub(r"\\\$", "", code)
-        no_disp_d = no_esc_d.replace("$$", "")
-        d_cnt = no_disp_d.count("$")
-        if d_cnt > 0 and para_dollar_line is None:
-            para_dollar_line = lno
-        para_dollar_count += d_cnt
+        # Count single inline $ (excluding \$, $$, \url/\href/\path, and tabular header specs)
+        if "\\begin{tabular" not in code and not any(e[0] in ("tikzpicture", "pgfpicture") for e in env_stack):
+            scrub_d = re.sub(r"\\(?:url|path)\{[^}]*\}|\\href\{[^}]*\}", "", code)
+            no_esc_d = re.sub(r"\\\$", "", scrub_d)
+            no_disp_d = no_esc_d.replace("$$", "")
+            d_cnt = no_disp_d.count("$")
+            if d_cnt > 0 and para_dollar_line is None:
+                para_dollar_line = lno
+            para_dollar_count += d_cnt
 
         left_count += len(re.findall(r"\\left(?![a-zA-Z])", code))
         right_count += len(re.findall(r"\\right(?![a-zA-Z])", code))
@@ -140,10 +230,10 @@ def check_env_and_braces(lines: list[dict], rel_path: str) -> list[dict]:
                           "root_cause": "Extra closing brace '}'", "suggested_fix": "Remove stray '}' or add matching '{'"})
             brace_depth = 0
 
-        # Track tabular environments and multi-line row buffers
-        tm = TABULAR_RE.search(code)
-        if tm:
-            tab_col_stack.append(count_tabular_cols(tm.group(1)))
+        # Track tabular environments and multi-line row buffers (nested-brace safe!)
+        tspec = extract_tabular_spec(code)
+        if tspec is not None:
+            tab_col_stack.append(count_tabular_cols(tspec))
             tab_row_buf.clear()
             tab_row_start = None
 
@@ -185,7 +275,7 @@ def check_env_and_braces(lines: list[dict], rel_path: str) -> list[dict]:
                                       "label": p_lbl,
                                       "root_cause": f"\\label{{{p_lbl}}} in {fl_env} without \\caption; \\ref may not bind to float number",
                                       "suggested_fix": "Add \\caption before \\label if float numbering is intended"})
-            if ename in ("tabular", "tabular*") and tab_col_stack:
+            if ename in ("tabular", "tabular*", "tabularx", "longtable") and tab_col_stack:
                 if tab_row_buf:
                     joined = " ".join(tab_row_buf)
                     res = evaluate_tabular_row(joined, tab_col_stack[-1], rel_path, tab_row_start or lno)
@@ -284,17 +374,17 @@ def cmd_diagnose(inv_path: str, out_path: str) -> int:
                           "packages": [c["a"], c["b"]], "drop_pkg": drop, "root_cause": c["reason"],
                           "suggested_fix": f"Remove conflicting package '{drop}'"})
 
-    # Template-specific forbidden packages (e.g. geometry/titlesec inside IEEEtran/acmart/llncs/beamer)
+    # Template-specific discouraged packages (advisory warning so intentional prompt overrides are never destructively deleted)
     if doc_cls:
         t_forb = (rules.get("template_forbidden_packages") or {}).get(doc_cls["name"].lower())
         if t_forb:
             for fp_pkg in t_forb.get("packages", []):
                 if fp_pkg in all_pkgs:
                     rel, lno = all_pkgs[fp_pkg][0]
-                    diags.append({"file": rel, "line": lno, "code": "template_package_conflict", "severity": "error",
+                    diags.append({"file": rel, "line": lno, "code": "template_package_conflict", "severity": "warning",
                                   "package": fp_pkg, "documentclass": doc_cls["name"],
-                                  "root_cause": f"'{fp_pkg}' conflicts with class '{doc_cls['name']}': {t_forb['reason']}",
-                                  "suggested_fix": f"Remove \\usepackage{{{fp_pkg}}} when using {doc_cls['name']}"})
+                                  "root_cause": f"'{fp_pkg}' may conflict with class '{doc_cls['name']}': {t_forb['reason']}",
+                                  "suggested_fix": f"Verify whether \\usepackage{{{fp_pkg}}} should be removed for {doc_cls['name']}"})
 
     # BibTeX internal syntax/integrity issues (duplicate keys, unescaped '&')
     for bi in inv.get("bib_issues") or []:
@@ -478,6 +568,18 @@ def cmd_diagnose(inv_path: str, out_path: str) -> int:
     return 0
 
 
+def remove_pkg_from_usepackage_line(orig: str, drop_pkg: str) -> str:
+    """Remove only drop_pkg from \\usepackage[opts]{p1, p2}; comment out line only if drop_pkg was the sole package."""
+    def repl(m):
+        opts = f"[{m.group(1)}]" if m.group(1) is not None else ""
+        pkgs = [p.strip() for p in m.group(2).split(",") if p.strip()]
+        kept = [p for p in pkgs if p != drop_pkg]
+        if not kept:
+            return f"% [removed {drop_pkg}] " + m.group(0)
+        return f"\\usepackage{opts}{{{', '.join(kept)}}}"
+    return re.sub(r"\\usepackage(?:\[([^\]]*)\])?\{([^}]+)\}", repl, orig, count=1)
+
+
 def cmd_fix(inv_path: str, diag_path: str, out_dir: str, draft_path: str) -> int:
     inv = json.load(open(inv_path, encoding="utf-8"))
     diag_rep = json.load(open(diag_path, encoding="utf-8"))
@@ -544,51 +646,60 @@ def cmd_fix(inv_path: str, diag_path: str, out_dir: str, draft_path: str) -> int
                     orig = lines[idx]
                     drop = d.get("drop_pkg") or (d.get("packages") or [""])[-1]
                     if drop and drop in orig and not orig.lstrip().startswith("%"):
-                        upd = f"% [removed conflicting {drop}] " + orig
+                        upd = remove_pkg_from_usepackage_line(orig, drop)
                         lines[idx] = upd
                         rec_file(d["line"], orig, upd, "package_conflict", d["root_cause"])
             elif d["code"] == "duplicate_package_load":
                 idx = d["line"] - 1
                 if 0 <= idx < len(lines):
                     orig = lines[idx]
-                    if not orig.lstrip().startswith("%"):
-                        upd = f"% [removed duplicate {d.get('package', '')}] " + orig
+                    pkg_d = d.get("package", "")
+                    if pkg_d and not orig.lstrip().startswith("%"):
+                        upd = remove_pkg_from_usepackage_line(orig, pkg_d)
                         lines[idx] = upd
                         rec_file(d["line"], orig, upd, "duplicate_package_load", d["root_cause"])
-            elif d["code"] == "template_package_load" or d["code"] == "template_package_conflict":
-                idx = d["line"] - 1
-                if 0 <= idx < len(lines):
-                    orig = lines[idx]
-                    if not orig.lstrip().startswith("%"):
-                        upd = f"% [removed template-forbidden {d.get('package', '')}] " + orig
-                        lines[idx] = upd
-                        rec_file(d["line"], orig, upd, "template_package_conflict", d["root_cause"])
             elif d["code"] == "label_before_caption":
                 idx = d["line"] - 1
                 lbl_k = d.get("label", "")
                 cap_idx = (d["caption_line"] - 1) if d.get("caption_line") else next((j for j in range(idx + 1, min(idx + 25, len(lines))) if "\\caption" in strip_comment(lines[j])), None)
                 if cap_idx is not None and cap_idx != idx and lbl_k and f"\\label{{{lbl_k}}}" in lines[idx]:
+                    # Walk forward from cap_idx until \caption{...} braces close so multi-line or commented captions never swallow \label
+                    end_cap_idx = cap_idx
+                    b_bal = 0
+                    started = False
+                    for j in range(cap_idx, min(cap_idx + 15, len(lines))):
+                        c_part = strip_comment(lines[j])
+                        if j == cap_idx:
+                            cp = c_part.find("\\caption")
+                            c_part = c_part[cp:] if cp != -1 else c_part
+                        op_c, cl_c = count_unescaped_braces(c_part)
+                        if op_c > 0:
+                            started = True
+                        b_bal += op_c - cl_c
+                        end_cap_idx = j
+                        if started and b_bal <= 0:
+                            break
                     orig_lbl = lines[idx]
                     upd_lbl = orig_lbl.replace(f"\\label{{{lbl_k}}}", f"% [moved after caption] \\label{{{lbl_k}}}", 1)
                     lines[idx] = upd_lbl
                     rec_file(d["line"], orig_lbl, upd_lbl, "label_before_caption", d["root_cause"])
-                    orig_cap = lines[cap_idx]
-                    upd_cap = orig_cap + f"\\label{{{lbl_k}}}"
-                    lines[cap_idx] = upd_cap
-                    rec_file(cap_idx + 1, orig_cap, upd_cap, "label_before_caption", f"Placed \\label{{{lbl_k}}} after \\caption")
+                    orig_cap = lines[end_cap_idx]
+                    upd_cap = orig_cap + f"\n\\label{{{lbl_k}}}"
+                    lines[end_cap_idx] = upd_cap
+                    rec_file(end_cap_idx + 1, orig_cap, upd_cap, "label_before_caption", f"Placed \\label{{{lbl_k}}} on clean line after \\caption")
                 else:
                     unresolved.append(d)
             elif d["code"] == "table_column_mismatch" and d.get("actual_cells") and d.get("declared_cols"):
                 for i in range(min(d["line"] - 1, len(lines) - 1), -1, -1):
-                    tm = TABULAR_RE.search(lines[i])
-                    if tm:
+                    tspec_old = extract_tabular_spec(lines[i])
+                    if tspec_old is not None:
                         if i not in fixed_tabular_lines:
                             fixed_tabular_lines.add(i)
                             orig = lines[i]
                             diff = d["actual_cells"] - d["declared_cols"]
                             if diff > 0:
-                                new_spec = tm.group(1) + ("c" * diff)
-                                upd = orig.replace("{" + tm.group(1) + "}", "{" + new_spec + "}", 1)
+                                new_spec = tspec_old + ("c" * diff)
+                                upd = orig.replace("{" + tspec_old + "}", "{" + new_spec + "}", 1)
                                 if upd != orig:
                                     lines[i] = upd
                                     rec_file(i + 1, orig, upd, "table_column_mismatch",

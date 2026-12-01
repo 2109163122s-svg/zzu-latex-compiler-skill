@@ -34,20 +34,20 @@
   ],
   "template_forbidden_packages": {
     "ieeetran": {
-      "packages": ["geometry", "titlesec", "subfig", "subfigure"],
-      "reason": "IEEEtran strictly controls page margins, section headings, and caption hooks; overriding them violates IEEE template compliance."
+      "packages": ["geometry", "titlesec"],
+      "reason": "IEEEtran controls margins and section headings; overriding them may violate IEEE layout (advisory warning)."
     },
     "acmart": {
-      "packages": ["geometry", "titlesec", "times", "mathptmx", "epsfig", "subfig"],
-      "reason": "acmart enforces ACM Libertine typography and layout margins; forbidden packages cause Option clash or desk-reject layout drift."
+      "packages": ["geometry", "titlesec", "times", "mathptmx", "epsfig"],
+      "reason": "acmart enforces ACM typography and layout margins; overriding them may cause layout drift (advisory warning)."
     },
     "llncs": {
-      "packages": ["geometry", "titlesec", "subfig"],
-      "reason": "Springer LNCS class fixes margins and heading spacing; geometry/titlesec break template layout."
+      "packages": ["geometry", "titlesec"],
+      "reason": "Springer LNCS fixes margins and heading spacing (advisory warning)."
     },
     "beamer": {
       "packages": ["geometry", "enumitem", "titlesec"],
-      "reason": "beamer manages slide geometry and list templates internally; enumitem/titlesec break frame itemize environments."
+      "reason": "beamer manages slide geometry and list templates internally (advisory warning)."
     }
   },
   "package_order_rules": [

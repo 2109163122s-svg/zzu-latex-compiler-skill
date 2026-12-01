@@ -124,11 +124,12 @@ def verify(inv: dict, draft: dict, compile_rec: dict | None = None, strict: bool
         if t_forb:
             for fp_pkg in t_forb.get("packages", []):
                 if fp_pkg in all_pkgs:
-                    errors.append({"code": "template_package_conflict", "package": fp_pkg, "documentclass": doc_cls["name"],
-                                   "detail": f"'{fp_pkg}' conflicts with class '{doc_cls['name']}': {t_forb['reason']}"})
+                    msg_t = {"code": "template_package_conflict", "package": fp_pkg, "documentclass": doc_cls["name"],
+                             "detail": f"'{fp_pkg}' may conflict with class '{doc_cls['name']}': {t_forb['reason']}"}
+                    (errors if pedantic else warnings).append(msg_t)
 
-    # Re-audit .bib files inside fixed_dir (or fallback to inv bib_issues)
-    if fixed_dir and os.path.isdir(fixed_dir):
+    # Re-audit .bib files inside fixed_dir when citations/bibliography are used
+    if (has_any_cites or has_any_bib_cmd) and fixed_dir and os.path.isdir(fixed_dir):
         for dp, _, fns in os.walk(fixed_dir):
             for fn in sorted(fns):
                 if fn.lower().endswith(".bib"):

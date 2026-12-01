@@ -1,4 +1,4 @@
-# zzu-latex-compiler-skill (`weekly-skill/latex-compiler 1.5.0`)
+# zzu-latex-compiler-skill (`weekly-skill/latex-compiler 1.6.0`)
 
 面向 **Bohrium AI Product Challenge｜写作13｜LaTeX 写作与编译** 的可验证 LaTeX 工程诊断、模板适配、材料起草与可复现多轮构建 Skill。
 
@@ -18,7 +18,7 @@
 - `scripts/verify_latex.py`：7 维确定性门禁（26 类细粒度错误/告警码，含 90s 编译防死锁保护）
 - `scripts/make_result.py`：全契约 `result.json`（10 项独立检查 + `fact_and_source_mapping`）与 `build_report.md` 导出
 - `scripts/benchmark_compare.py`：多文件 `--ab-eval` 可复算评测工具
-- `scripts/selftest.py`：56 项回归、对抗与文档一致性测试套件
+- `scripts/selftest.py`：60 项回归、防过拟合与文档一致性测试套件
 
 ## 快速本地验证
 ```bash

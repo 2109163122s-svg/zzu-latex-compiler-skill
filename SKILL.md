@@ -3,7 +3,7 @@ name: weekly-skill
 description: Deterministic LaTeX writing, template migration, multi-file project ingestion, root-cause error diagnosis & minimal repair, preamble/package conflict & duplicate load resolution, bibliography wiring, multi-line table/math/cross-ref validation, line-offset diff syncing, CJK/multi-pass compilation with PDF/PNG previews, and 7-dimension verification skill. Use whenever a task involves writing, migrating, fixing, refactoring, validating, or compiling LaTeX manuscripts.
 ---
 
-# 写作13｜LaTeX 写作与编译（`1.5.0`）：结构诊断、模板迁入、最小修复与可复现构建
+# 写作13｜LaTeX 写作与编译（`1.6.0`）：结构诊断、模板迁入、最小修复与可复现构建
 
 本 Skill 面向科研 LaTeX 工程修复、模板适配与从科研材料（Markdown / `.txt` / `.json` / `.csv` / PDF）起草编译任务，围绕四大交付准则构建确定性闭环：
 1. **编译得通（`latex_engine.py diagnose / compile`）**：不卡在 `.log` 第一条级联报错，按导言区→环境→公式→跨行表格→交叉引用→文献库全量定位根因；自动识别中英双语（`xelatex`）与 `bibtex`/`biber` 执行多轮收敛并渲染 PDF/PNG 页面预览；无 TeX 发行版时诚实降级为 `static_ast_only`。
@@ -53,7 +53,7 @@ SKILL_DIR="/skills/weekly-skill"
 python3 "$SKILL_DIR/scripts/latex_engine.py" diagnose --inventory /app/work/parsed/tex_inventory.json --out /app/work/diagnostics.json
 python3 "$SKILL_DIR/scripts/latex_engine.py" fix --inventory /app/work/parsed/tex_inventory.json --diagnostics /app/work/diagnostics.json --out-dir /app/work/fixed --draft /app/work/latex_draft.json
 ```
-- 自动修复 `package_conflict`、`template_package_conflict`（如 `IEEEtran`/`acmart` 中误留 `geometry`/`titlesec`）、`duplicate_package_load`、`package_order_violation`（`hyperref` 置后）、`missing_required_package`、`unbalanced_environment`、`label_before_caption`（浮动体 `\label` 移至 `\caption` 后）、`unresolved_bibliography`、`missing_bibliographystyle` 及 `.bib` 未转义 `&`（`unescaped_bib_ampersand`）。
+- 自动修复 `package_conflict`（支持同一 `\usepackage{a,b}` 行内精细剥离冲突包而不误删同列合法包）、`duplicate_package_load`、`package_order_violation`（`hyperref` 置后）、`missing_required_package`、`unbalanced_environment`、`label_before_caption`（跨行或带注释 `\caption` 安全后移 `\label`）、`unresolved_bibliography`、`missing_bibliographystyle` 及 `.bib` 未转义 `&`（`unescaped_bib_ampersand`）；对 `template_package_conflict` 采用非破坏性告警提示，避免误删模板特定参数包。
 
 ### Step 4：按 `task.md` 完成内容/公式/三线表/模板编辑并同步行级差异（预算 ≤ 15 次请求）
 - 对照 `/input/task.md` 与原科研材料，在 `/app/work/fixed/` 下完成题目要求的全部具体写作或改稿动作（如模板必填项 `\title`/`\author`/摘要、多行对齐公式与 `\label`/`\eqref`、`booktabs` 三线表列宽与数值核对、双语段落等），**严禁新增材料外事实或编造数值/引用**。

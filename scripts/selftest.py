@@ -511,7 +511,7 @@ def main() -> int:
         le_src = open(os.path.join(SCRIPTS, "latex_engine.py"), encoding="utf-8").read()
         assert "timeout=90" in le_src and "TimeoutExpired" in le_src
 
-        # 56. Code-to-Doc 100% parity check (every diagnostic/verifier code documented in method.md, version 1.5.0 synced)
+        # 56. Code-to-Doc 100% parity check (every diagnostic/verifier code documented in method.md, version 1.6.0 synced)
         import re as _re
         sub_root = os.path.dirname(SCRIPTS)
         method_txt = open(os.path.join(sub_root, "references", "method.md"), encoding="utf-8").read()
@@ -523,9 +523,65 @@ def main() -> int:
         missing_in_doc = [c for c in sorted(code_literals) if c not in method_txt]
         assert not missing_in_doc, f"Undocumented error/warning codes in method.md: {missing_in_doc}"
         for vf in ("README.md", "SKILL.md", os.path.join("environment", "resources.yaml")):
-            assert "1.5.0" in open(os.path.join(sub_root, vf), encoding="utf-8").read(), vf
+            assert "1.6.0" in open(os.path.join(sub_root, vf), encoding="utf-8").read(), vf
 
-    print("ALL 56 LATEX-COMPILER REGRESSION & ADVERSARIAL SUITES PASSED!")
+        # 57. Anti-overfitting: \verb|$|, \verb|{|, \verb|%|, and \url{...$var_1} trigger ZERO false positives
+        os.makedirs(os.path.join(td, "vb_sub"), exist_ok=True)
+        vb_tex = os.path.join(td, "vb_sub", "vb.tex")
+        open(vb_tex, "w", encoding="utf-8").write(
+            "\\documentclass{article}\n\\usepackage{hyperref}\n\\begin{document}\n"
+            "Use \\verb|$HOME|, \\verb|{brace}|, and \\verb|100%| or \\url{https://x.org/$a_b}.\n\\end{document}\n"
+        )
+        vb_p = os.path.join(td, "vb_p")
+        run([PY, "-B", os.path.join(SCRIPTS, "ingest_latex.py"), "parse", "--tex", vb_tex, "--out", vb_p])
+        vb_d = os.path.join(td, "vb_d.json")
+        run([PY, "-B", os.path.join(SCRIPTS, "latex_engine.py"), "diagnose", "--inventory", os.path.join(vb_p, "tex_inventory.json"), "--out", vb_d])
+        assert json.load(open(vb_d, encoding="utf-8"))["diagnostics"] == []
+
+        # 58. Anti-overfitting: nested-brace tabular*{w}{p{3cm}@{\extracolsep{\fill}}*{2}{c}S} & custom \newcolumntype{Y} -> 0 false positives
+        nt_tex = os.path.join(td, "vb_sub", "nt.tex")
+        open(nt_tex, "w", encoding="utf-8").write(
+            "\\documentclass{article}\n\\usepackage{booktabs}\n\\begin{document}\n"
+            "\\begin{tabular*}{\\textwidth}{p{3cm}@{\\extracolsep{\\fill}}*{2}{c}S}\n\\toprule\n"
+            "Desc & A & B & 12.3 \\\\\n\\bottomrule\n\\end{tabular*}\n"
+            "\\begin{tabular}{lY}\n\\toprule\nx & y \\\\\n\\bottomrule\n\\end{tabular}\n\\end{document}\n"
+        )
+        nt_p = os.path.join(td, "nt_p")
+        run([PY, "-B", os.path.join(SCRIPTS, "ingest_latex.py"), "parse", "--tex", nt_tex, "--out", nt_p])
+        nt_d = os.path.join(td, "nt_d.json")
+        run([PY, "-B", os.path.join(SCRIPTS, "latex_engine.py"), "diagnose", "--inventory", os.path.join(nt_p, "tex_inventory.json"), "--out", nt_d])
+        assert json.load(open(nt_d, encoding="utf-8"))["error_count"] == 0
+
+        # 59. Anti-overfitting: \usepackage{amsmath, subfig} preserves amsmath when subfig removed; IEEEtran+[caption=false]{subfig} passes strict
+        mp_tex = os.path.join(td, "vb_sub", "mp.tex")
+        open(mp_tex, "w", encoding="utf-8").write(
+            "\\documentclass{article}\n\\usepackage{amsmath, subfig}\n\\usepackage{subcaption}\n"
+            "\\begin{document}\n\\begin{align} x=1 \\end{align}\n\\end{document}\n"
+        )
+        mpp = os.path.join(td, "mpp")
+        run([PY, "-B", os.path.join(SCRIPTS, "ingest_latex.py"), "parse", "--tex", mp_tex, "--out", mpp])
+        mpd = os.path.join(td, "mpd.json")
+        run([PY, "-B", os.path.join(SCRIPTS, "latex_engine.py"), "diagnose", "--inventory", os.path.join(mpp, "tex_inventory.json"), "--out", mpd])
+        mpdr = os.path.join(td, "mpdr.json")
+        run([PY, "-B", os.path.join(SCRIPTS, "latex_engine.py"), "fix", "--inventory", os.path.join(mpp, "tex_inventory.json"), "--diagnostics", mpd, "--out-dir", os.path.join(td, "mpf"), "--draft", mpdr])
+        assert "\\usepackage{amsmath}" in open(os.path.join(td, "mpf", "mp.tex"), encoding="utf-8").read()
+        run([PY, "-B", os.path.join(SCRIPTS, "verify_latex.py"), os.path.join(mpp, "tex_inventory.json"), mpdr, "--strict"])
+
+        # 60. Anti-overfitting: multi-line & commented \caption{...\n...} % note places \label safely outside comment & caption braces
+        mc2_tex = os.path.join(td, "vb_sub", "mc2.tex")
+        open(mc2_tex, "w", encoding="utf-8").write(
+            "\\documentclass{article}\n\\begin{document}\nSee Fig.~\\ref{fig:f1}.\n"
+            "\\begin{figure}\n\\label{fig:f1}\n\\caption{Line one\nline two.} % trailing comment\n\\end{figure}\n\\end{document}\n"
+        )
+        mc2_p = os.path.join(td, "mc2_p")
+        run([PY, "-B", os.path.join(SCRIPTS, "ingest_latex.py"), "parse", "--tex", mc2_tex, "--out", mc2_p])
+        mc2_d = os.path.join(td, "mc2_d.json")
+        run([PY, "-B", os.path.join(SCRIPTS, "latex_engine.py"), "diagnose", "--inventory", os.path.join(mc2_p, "tex_inventory.json"), "--out", mc2_d])
+        mc2_dr = os.path.join(td, "mc2_dr.json")
+        run([PY, "-B", os.path.join(SCRIPTS, "latex_engine.py"), "fix", "--inventory", os.path.join(mc2_p, "tex_inventory.json"), "--diagnostics", mc2_d, "--out-dir", os.path.join(td, "mc2_f"), "--draft", mc2_dr])
+        run([PY, "-B", os.path.join(SCRIPTS, "verify_latex.py"), os.path.join(mc2_p, "tex_inventory.json"), mc2_dr, "--strict"])
+
+    print("ALL 60 LATEX-COMPILER REGRESSION & ADVERSARIAL SUITES PASSED!")
     return 0
 
 

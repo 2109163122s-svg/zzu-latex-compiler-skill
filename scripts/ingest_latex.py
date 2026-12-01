@@ -38,11 +38,13 @@ def sha256_16(path: str) -> str:
 
 
 def strip_comment(line: str) -> str:
+    # Neutralize inline \verb|...| first so %, $, {, } inside \verb never trigger false positives
+    s = re.sub(r"\\verb\*?([^a-zA-Z0-9\s]).*?\1", lambda m: " " * len(m.group(0)), line)
     out = []
     i = 0
-    while i < len(line):
-        ch = line[i]
-        if ch == "%" and (i == 0 or line[i - 1] != "\\"):
+    while i < len(s):
+        ch = s[i]
+        if ch == "%" and (i == 0 or s[i - 1] != "\\"):
             break
         out.append(ch)
         i += 1
@@ -402,12 +404,27 @@ def cmd_parse(tex_path: str | None, bib_paths: list[str], log_paths: list[str], 
         print(json.dumps(err))
         return 4
 
-    # Auto-discover .bib / .cls / .sty recursively if not explicitly provided
+    # Auto-discover referenced .bib files (or sibling .bib when \cite is used) if not explicitly provided
     if not bib_paths:
-        for dp, _, fns in os.walk(base_dir):
-            for fn in sorted(fns):
-                if fn.lower().endswith(".bib"):
-                    bib_paths.append(os.path.join(dp, fn))
+        ref_bibs = []
+        for pf in parsed_files:
+            for ln in pf.get("lines", []):
+                c_ln = strip_comment(ln["text"])
+                for bm in re.finditer(r"\\(?:bibliography|addbibresource)\{([^}]+)\}", c_ln):
+                    for part in bm.group(1).split(","):
+                        b_rel = part.strip()
+                        if b_rel and not b_rel.lower().endswith(".bib"):
+                            b_rel += ".bib"
+                        cand = os.path.join(base_dir, b_rel)
+                        if os.path.exists(cand) and cand not in ref_bibs:
+                            ref_bibs.append(cand)
+        if ref_bibs:
+            bib_paths.extend(ref_bibs)
+        elif any(pf.get("cites") for pf in parsed_files) or authoring_mode:
+            for dp, _, fns in os.walk(base_dir):
+                for fn in sorted(fns):
+                    if fn.lower().endswith(".bib"):
+                        bib_paths.append(os.path.join(dp, fn))
 
     bib_entries = []
     bib_issues = []
