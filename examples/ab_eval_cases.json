@@ -1,0 +1,74 @@
+{
+  "_notice": "Synthetic deterministic adversarial unit-test fixture for `benchmark_compare.py --ab-eval` (not an official challenge case).",
+  "inventory": {
+    "base_dir": ".",
+    "main_file": "main.tex",
+    "total_lines": 10,
+    "bib_entries": [{"key": "vaswani2017", "entry_type": "inproceedings"}],
+    "files": [
+      {
+        "rel_path": "main.tex",
+        "lines": [
+          {"line": 1, "text": "\\documentclass{article}"},
+          {"line": 2, "text": "\\usepackage{hyperref}"},
+          {"line": 3, "text": "\\usepackage{amsmath}"},
+          {"line": 4, "text": "\\begin{document}"},
+          {"line": 5, "text": "\\begin{align} x = y \\end{equation}"},
+          {"line": 6, "text": "\\cite{vaswani2017}"},
+          {"line": 7, "text": "\\end{document}"}
+        ]
+      }
+    ]
+  },
+  "base_agent_output": {
+    "tex_edits": [
+      {"edit_id": "E001", "file": "main.tex", "line": 5, "original": "Tampered original line", "updated": "\\begin{align} x = y \\end{align}", "reason": ""}
+    ],
+    "fixed_files": [
+      {
+        "rel_path": "main.tex",
+        "lines": [
+          {"line": 1, "text": "\\documentclass{article}"},
+          {"line": 2, "text": "\\usepackage{hyperref}"},
+          {"line": 3, "text": "\\usepackage{amsmath}"},
+          {"line": 4, "text": "\\begin{document}"},
+          {"line": 5, "text": "\\begin{align} x = y \\end{equation}"},
+          {"line": 6, "text": "\\cite{ghost2025}"},
+          {"line": 7, "text": "\\end{document}"}
+        ],
+        "packages": [{"name": "hyperref", "line": 2}, {"name": "amsmath", "line": 3}],
+        "labels": [],
+        "refs": [],
+        "cites": [{"key": "ghost2025", "line": 6, "file": "main.tex"}],
+        "graphics": [],
+        "bibitems": []
+      }
+    ]
+  },
+  "skill_output": {
+    "tex_edits": [
+      {"edit_id": "E001", "file": "main.tex", "line": 2, "original": "\\usepackage{hyperref}", "updated": "% moved hyperref after amsmath", "reason": "Reordered hyperref after amsmath"},
+      {"edit_id": "E002", "file": "main.tex", "line": 5, "original": "\\begin{align} x = y \\end{equation}", "updated": "\\begin{align} x = y \\end{align}", "reason": "Matched \\end{align} to \\begin{align}"}
+    ],
+    "fixed_files": [
+      {
+        "rel_path": "main.tex",
+        "lines": [
+          {"line": 1, "text": "\\documentclass{article}"},
+          {"line": 2, "text": "\\usepackage{amsmath}"},
+          {"line": 3, "text": "\\usepackage{hyperref}"},
+          {"line": 4, "text": "\\begin{document}"},
+          {"line": 5, "text": "\\begin{align} x = y \\end{align}"},
+          {"line": 6, "text": "\\cite{vaswani2017}"},
+          {"line": 7, "text": "\\end{document}"}
+        ],
+        "packages": [{"name": "amsmath", "line": 2}, {"name": "hyperref", "line": 3}],
+        "labels": [],
+        "refs": [],
+        "cites": [{"key": "vaswani2017", "line": 6, "file": "main.tex"}],
+        "graphics": [],
+        "bibitems": []
+      }
+    ]
+  }
+}

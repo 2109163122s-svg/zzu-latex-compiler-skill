@@ -1,0 +1,40 @@
+{
+  "_example_notice": "Illustrative example output only (not a real challenge submission).",
+  "case_id": "latex-demo-01",
+  "status": "success",
+  "case_status": "complete",
+  "overall": "pass",
+  "verification_scope": "static_ast_only",
+  "compilation_verified": false,
+  "tex_edits": [
+    {
+      "edit_id": "E001",
+      "file": "main.tex",
+      "line": 8,
+      "original": "\\begin{align} a = b \\end{equation}",
+      "updated": "\\begin{align} a = b \\end{align}",
+      "category": "unbalanced_environment",
+      "reason": "Matched \\end{align} to \\begin{align} (line 8)"
+    }
+  ],
+  "unresolved_issues": [
+    {
+      "code": "no_tex_engine_available",
+      "detail": "No TeX distribution binary (pdflatex/xelatex/lualatex) found in PATH; static AST verification only."
+    }
+  ],
+  "verification": {
+    "checks": [
+      {"name": "tex_project_parsed", "status": "pass"},
+      {"name": "original_source_unmodified", "status": "pass"},
+      {"name": "balanced_envs_and_braces", "status": "pass"},
+      {"name": "preamble_packages_valid", "status": "pass"},
+      {"name": "cross_refs_resolved", "status": "pass"},
+      {"name": "citations_synced_with_bib", "status": "pass"},
+      {"name": "table_columns_and_assets_valid", "status": "pass"},
+      {"name": "edit_log_reasons_complete", "status": "pass"},
+      {"name": "zero_placeholders", "status": "pass"},
+      {"name": "compilation_status_recorded", "status": "warn"}
+    ]
+  }
+}

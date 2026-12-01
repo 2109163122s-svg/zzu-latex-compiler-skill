@@ -1,0 +1,95 @@
+{
+  "schema": "weekly-skill.latex_rules/1",
+  "package_conflicts": [
+    {
+      "a": "subfig",
+      "b": "subcaption",
+      "severity": "error",
+      "reason": "subfig and subcaption define conflicting \\subfloat/caption hooks; keep subcaption only."
+    },
+    {
+      "a": "cite",
+      "b": "natbib",
+      "severity": "error",
+      "reason": "cite and natbib both redefine \\cite and conflict during compilation."
+    },
+    {
+      "a": "cite",
+      "b": "biblatex",
+      "severity": "error",
+      "reason": "cite is incompatible with biblatex."
+    },
+    {
+      "a": "natbib",
+      "b": "biblatex",
+      "severity": "error",
+      "reason": "natbib and biblatex cannot be loaded together (unless natbib=true option on biblatex)."
+    },
+    {
+      "a": "subfigure",
+      "b": "subcaption",
+      "severity": "error",
+      "reason": "Obsolete subfigure conflicts with subcaption."
+    }
+  ],
+  "package_order_rules": [
+    {
+      "pkg": "hyperref",
+      "must_follow": ["amsmath", "graphicx", "booktabs", "float", "listings", "algorithm", "algorithm2e", "natbib"],
+      "must_precede": ["cleveref", "glossaries"],
+      "reason": "hyperref patches internal macros and should load late in the preamble, before cleveref."
+    }
+  ],
+  "command_requires_package": {
+    "align": "amsmath",
+    "align*": "amsmath",
+    "gather": "amsmath",
+    "equation*": "amsmath",
+    "\\mathbb": "amssymb",
+    "\\toprule": "booktabs",
+    "\\midrule": "booktabs",
+    "\\bottomrule": "booktabs",
+    "\\includegraphics": "graphicx",
+    "\\multirow": "multirow",
+    "\\href": "hyperref",
+    "\\url": "hyperref",
+    "\\cref": "cleveref"
+  },
+  "log_error_patterns": [
+    {
+      "pattern": "! Undefined control sequence\\.",
+      "code": "undefined_control_sequence",
+      "cause": "Macro used without loading its defining package or typo in command name."
+    },
+    {
+      "pattern": "! LaTeX Error: File `([^']+)' not found\\.",
+      "code": "missing_file_or_package",
+      "cause": "Required .cls/.sty/.tex or figure asset is missing from search path."
+    },
+    {
+      "pattern": "! LaTeX Error: \\\\begin\\{([^}]+)\\} on input line (\\d+) ended by \\\\end\\{([^}]+)\\}",
+      "code": "mismatched_environment",
+      "cause": "Environment opening tag does not match closing tag."
+    },
+    {
+      "pattern": "! Missing \\$ inserted\\.",
+      "code": "missing_math_delimiter",
+      "cause": "Math symbol (_, ^, \\alpha) used in text mode or unclosed $."
+    },
+    {
+      "pattern": "! Extra alignment tab has been changed to \\\\cr\\.",
+      "code": "table_column_overflow",
+      "cause": "Table row has more & separators than columns declared in tabular spec."
+    },
+    {
+      "pattern": "Citation `([^']+)' on page \\d+ undefined",
+      "code": "undefined_citation",
+      "cause": "\\cite key missing from .bib or bibtex/biber pass not run."
+    },
+    {
+      "pattern": "Reference `([^']+)' on page \\d+ undefined",
+      "code": "undefined_reference",
+      "cause": "\\ref/\\eqref target \\label missing or needs second pdflatex pass."
+    }
+  ]
+}

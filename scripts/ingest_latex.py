@@ -1,0 +1,343 @@
+#!/usr/bin/env python3
+"""Ingest and structurally index LaTeX projects (.tex, subfiles, .bib, .cls, .log) with line-accurate baselines."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import sys
+
+INSTRUCTION_NAMES = {"case.json", "task.md", "readme.md", "instructions.md", "prompt.md"}
+TEX_EXTS = {".tex"}
+BIB_EXTS = {".bib"}
+LOG_EXTS = {".log"}
+CLS_EXTS = {".cls", ".sty"}
+BINARY_EXTS = {".pdf", ".png", ".jpg", ".jpeg", ".eps", ".zip", ".docx", ".doc", ".xlsx", ".pptx"}
+
+PKG_RE = re.compile(r"\\usepackage(?:\[([^\]]*)\])?\{([^}]+)\}")
+DOC_CLS_RE = re.compile(r"\\documentclass(?:\[([^\]]*)\])?\{([^}]+)\}")
+INPUT_RE = re.compile(r"\\(?:input|include)\{([^}]+)\}")
+BEGIN_RE = re.compile(r"\\begin\{([a-zA-Z0-9_*]+)\}")
+END_RE = re.compile(r"\\end\{([a-zA-Z0-9_*]+)\}")
+LABEL_RE = re.compile(r"\\label\{([^}]+)\}")
+REF_RE = re.compile(r"\\(?:eq|auto|page|c|C)?ref\{([^}]+)\}")
+CITE_RE = re.compile(r"\\cite[a-zA-Z*]*\{([^}]+)\}")
+INC_GRAPHICS_RE = re.compile(r"\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}")
+TABULAR_RE = re.compile(r"\\begin\{tabular\*?\}(?:\{[^}]*\})?\{([^}]+)\}")
+BIB_ENTRY_RE = re.compile(r"@(\w+)\s*\{\s*([^,\s]+)\s*,", re.I)
+
+
+def sha256_16(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()[:16]
+
+
+def strip_comment(line: str) -> str:
+    out = []
+    i = 0
+    while i < len(line):
+        ch = line[i]
+        if ch == "%" and (i == 0 or line[i - 1] != "\\"):
+            break
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def parse_bib_file(path: str) -> list[dict]:
+    raw = open(path, encoding="utf-8", errors="replace").read()
+    entries = []
+    for m in BIB_ENTRY_RE.finditer(raw):
+        et = m.group(1).lower()
+        if et in ("string", "preamble", "comment"):
+            continue
+        entries.append({"key": m.group(2).strip(), "entry_type": et, "source_file": os.path.basename(path)})
+    return entries
+
+
+def parse_log_file(path: str) -> dict:
+    raw = open(path, encoding="utf-8", errors="replace").read()
+    lines = raw.splitlines()
+    errors = []
+    warnings = []
+    for idx, ln in enumerate(lines, 1):
+        if ln.startswith("!"):
+            ctx_line = None
+            for nxt in lines[idx : idx + 4]:
+                lm = re.match(r"^l\.(\d+)\b", nxt.strip())
+                if lm:
+                    ctx_line = int(lm.group(1))
+                    break
+            errors.append({"log_line": idx, "tex_line": ctx_line, "message": ln.strip()})
+        elif "LaTeX Warning:" in ln or "Package " in ln and "Warning:" in ln:
+            warnings.append({"log_line": idx, "message": ln.strip()})
+    return {"source_file": os.path.basename(path), "error_count": len(errors), "warning_count": len(warnings), "errors": errors[:50], "warnings": warnings[:50]}
+
+
+def parse_tex_file(path: str, base_dir: str) -> dict:
+    raw_bytes = open(path, "rb").read()
+    if raw_bytes.startswith(b"PK\x03\x04") or b"\x00" in raw_bytes[:2048]:
+        raise ValueError(f"Binary stream detected in {path}")
+    text = raw_bytes.decode("utf-8", errors="replace")
+    lines = text.splitlines()
+    rel = os.path.relpath(path, base_dir).replace("\\", "/")
+
+    doc_class = None
+    packages = []
+    inputs = []
+    labels = []
+    refs = []
+    cites = []
+    graphics = []
+    bibitems = []
+
+    for lno, raw_ln in enumerate(lines, 1):
+        code = strip_comment(raw_ln)
+        if not code.strip():
+            continue
+        dm = DOC_CLS_RE.search(code)
+        if dm and doc_class is None:
+            doc_class = {"name": dm.group(2).strip(), "options": (dm.group(1) or "").strip(), "line": lno}
+        for pm in PKG_RE.finditer(code):
+            opts = (pm.group(1) or "").strip()
+            for p in pm.group(2).split(","):
+                if p.strip():
+                    packages.append({"name": p.strip(), "options": opts, "line": lno})
+        for im in INPUT_RE.finditer(code):
+            tgt = im.group(1).strip()
+            if not tgt.endswith(".tex"):
+                tgt_tex = tgt + ".tex"
+            else:
+                tgt_tex = tgt
+            inputs.append({"target": tgt_tex, "line": lno})
+        for lm in LABEL_RE.finditer(code):
+            labels.append({"key": lm.group(1).strip(), "line": lno, "file": rel})
+        for rm in REF_RE.finditer(code):
+            for k in rm.group(1).split(","):
+                if k.strip():
+                    refs.append({"key": k.strip(), "line": lno, "file": rel})
+        for cm in CITE_RE.finditer(code):
+            for k in cm.group(1).split(","):
+                if k.strip():
+                    cites.append({"key": k.strip(), "line": lno, "file": rel})
+        for gm in INC_GRAPHICS_RE.finditer(code):
+            graphics.append({"path": gm.group(1).strip(), "line": lno, "file": rel})
+        for bm in re.finditer(r"\\bibitem(?:\[[^\]]*\])?\{([^}]+)\}", code):
+            bibitems.append(bm.group(1).strip())
+
+    return {
+        "rel_path": rel,
+        "abs_path": os.path.abspath(path),
+        "sha256_16": sha256_16(path),
+        "line_count": len(lines),
+        "lines": [{"line": i, "text": ln} for i, ln in enumerate(lines, 1)],
+        "documentclass": doc_class,
+        "packages": packages,
+        "inputs": inputs,
+        "labels": labels,
+        "refs": refs,
+        "cites": cites,
+        "graphics": graphics,
+        "bibitems": bibitems,
+        "has_begin_document": any("\\begin{document}" in strip_comment(ln) for ln in lines),
+        "has_end_document": any("\\end{document}" in strip_comment(ln) for ln in lines),
+    }
+
+
+def cmd_inspect(input_dir: str, out_path: str | None) -> int:
+    info = {
+        "input_dir": os.path.abspath(input_dir),
+        "tex_files": [],
+        "bib_files": [],
+        "cls_sty_files": [],
+        "log_files": [],
+        "asset_files": [],
+        "instruction_files": [],
+        "main_tex": None,
+        "contract_keys": [],
+        "case": None,
+    }
+    if not os.path.exists(input_dir) or not os.path.isdir(input_dir):
+        if out_path:
+            os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+            json.dump(info, open(out_path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+        print(json.dumps({"fatal": "not_found", "input_dir": os.path.abspath(input_dir)}, ensure_ascii=False, indent=2))
+        return 2
+
+    for dp, _, fns in os.walk(input_dir):
+        for fn in sorted(fns):
+            fp = os.path.join(dp, fn)
+            ext = os.path.splitext(fn)[1].lower()
+            rel = os.path.relpath(fp, input_dir).replace("\\", "/")
+            entry = {"path": fp, "rel": rel, "bytes": os.path.getsize(fp)}
+            if fn.lower() in INSTRUCTION_NAMES or "contract" in fn.lower():
+                info["instruction_files"].append(entry)
+            elif ext in TEX_EXTS:
+                info["tex_files"].append(entry)
+            elif ext in BIB_EXTS:
+                info["bib_files"].append(entry)
+            elif ext in CLS_EXTS:
+                info["cls_sty_files"].append(entry)
+            elif ext in LOG_EXTS:
+                info["log_files"].append(entry)
+            else:
+                info["asset_files"].append(entry)
+
+    # Identify main tex file (contains \documentclass)
+    for tf in info["tex_files"]:
+        txt = open(tf["path"], encoding="utf-8", errors="replace").read()
+        if "\\documentclass" in txt:
+            info["main_tex"] = tf["path"]
+            break
+    if not info["main_tex"] and info["tex_files"]:
+        info["main_tex"] = sorted(info["tex_files"], key=lambda x: -x["bytes"])[0]["path"]
+
+    cp = next((f["path"] for f in info["instruction_files"] if os.path.basename(f["path"]).lower() == "case.json"), None)
+    if cp and os.path.exists(cp):
+        c = json.load(open(cp, encoding="utf-8"))
+        info["case"] = c
+        oc = c.get("output_contract")
+        if isinstance(oc, dict):
+            info["contract_keys"] = list((oc.get("properties") or oc.get("fields") or oc).keys())
+        elif isinstance(oc, list):
+            info["contract_keys"] = [x.get("name") or x.get("field") or x for x in oc]
+
+    if out_path:
+        os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+        json.dump(info, open(out_path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+
+    if not (info["tex_files"] or info["bib_files"] or info["instruction_files"]):
+        print(json.dumps({"fatal": "empty_input", "input_dir": os.path.abspath(input_dir)}, ensure_ascii=False, indent=2))
+        return 4
+
+    print(json.dumps(info, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_parse(tex_path: str, bib_paths: list[str], log_paths: list[str], out_dir: str) -> int:
+    os.makedirs(out_dir, exist_ok=True)
+    if not os.path.exists(tex_path):
+        err = {"fatal": "not_found", "path": tex_path}
+        json.dump(err, open(os.path.join(out_dir, "quality.json"), "w", encoding="utf-8"), indent=2)
+        print(json.dumps(err))
+        return 2
+
+    ext = os.path.splitext(tex_path)[1].lower()
+    if ext in BINARY_EXTS:
+        err = {"fatal": "unsupported_format", "message": f"Main TeX input cannot be binary format: {ext}"}
+        json.dump(err, open(os.path.join(out_dir, "quality.json"), "w", encoding="utf-8"), indent=2)
+        print(json.dumps(err))
+        return 4
+
+    base_dir = os.path.dirname(os.path.abspath(tex_path))
+    parsed_files = []
+    seen_paths = set()
+    missing_subfiles = []
+
+    def visit(fp: str):
+        ap = os.path.abspath(fp)
+        if ap in seen_paths:
+            return
+        seen_paths.add(ap)
+        info = parse_tex_file(ap, base_dir)
+        parsed_files.append(info)
+        for imp in info["inputs"]:
+            sub_fp = os.path.join(base_dir, imp["target"])
+            if os.path.exists(sub_fp):
+                visit(sub_fp)
+            else:
+                missing_subfiles.append({"parent": info["rel_path"], "line": imp["line"], "target": imp["target"]})
+
+    try:
+        visit(tex_path)
+    except ValueError as exc:
+        err = {"fatal": "unsupported_format", "message": str(exc)}
+        json.dump(err, open(os.path.join(out_dir, "quality.json"), "w", encoding="utf-8"), indent=2)
+        print(json.dumps(err))
+        return 4
+
+    # Auto-discover sibling .bib / .cls / .log if not explicitly provided
+    if not bib_paths:
+        for fn in sorted(os.listdir(base_dir)):
+            if fn.lower().endswith(".bib"):
+                bib_paths.append(os.path.join(base_dir, fn))
+
+    bib_entries = []
+    for bp in bib_paths:
+        if not os.path.exists(bp):
+            err = {"fatal": "not_found", "path": bp}
+            json.dump(err, open(os.path.join(out_dir, "quality.json"), "w", encoding="utf-8"), indent=2)
+            print(json.dumps(err))
+            return 2
+        bib_entries.extend(parse_bib_file(bp))
+
+    logs = []
+    for lp in log_paths:
+        if os.path.exists(lp):
+            logs.append(parse_log_file(lp))
+
+    local_cls = [fn for fn in sorted(os.listdir(base_dir)) if fn.lower().endswith((".cls", ".sty"))]
+    total_lines = sum(f["line_count"] for f in parsed_files)
+    if total_lines == 0 or not any(ln["text"].strip() for f in parsed_files for ln in f["lines"]):
+        q = {"warning": "empty_tex_source", "lines": 0, "message": "No non-empty lines found in LaTeX source"}
+        json.dump(q, open(os.path.join(out_dir, "quality.json"), "w", encoding="utf-8"), indent=2)
+
+    inv = {
+        "schema": "weekly-skill.latex_inventory/1",
+        "base_dir": base_dir,
+        "main_file": os.path.basename(tex_path),
+        "files_count": len(parsed_files),
+        "total_lines": total_lines,
+        "files": parsed_files,
+        "missing_subfiles": missing_subfiles,
+        "bib_files": [os.path.relpath(b, base_dir).replace("\\", "/") for b in bib_paths],
+        "bib_entries": bib_entries,
+        "local_cls_sty": local_cls,
+        "logs": logs,
+    }
+    json.dump(inv, open(os.path.join(out_dir, "tex_inventory.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+
+    scaffold = {"tex_edits": []}
+    json.dump(scaffold, open(os.path.join(out_dir, "work_scaffold.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+
+    digest = [
+        f"# LaTeX Project Digest (`{os.path.basename(tex_path)}`)\n",
+        f"- Files: **{len(parsed_files)}**, Total Lines: **{total_lines}**, Bib Entries: **{len(bib_entries)}**",
+        f"- Local `.cls`/`.sty`: `{local_cls}`",
+    ]
+    if missing_subfiles:
+        digest.append(f"- Missing subfiles: `{missing_subfiles}`")
+    open(os.path.join(out_dir, "digest.md"), "w", encoding="utf-8").write("\n".join(digest) + "\n")
+
+    print(json.dumps({"out": os.path.abspath(out_dir), "files": len(parsed_files), "total_lines": total_lines, "bib_entries": len(bib_entries), "missing_subfiles": len(missing_subfiles)}, ensure_ascii=False, indent=2))
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    pi = sub.add_parser("inspect")
+    pi.add_argument("--input-dir", default="/input")
+    pi.add_argument("--out", default=None)
+
+    pp = sub.add_parser("parse")
+    pp.add_argument("--tex", required=True)
+    pp.add_argument("--bib", nargs="*", default=[])
+    pp.add_argument("--log", nargs="*", default=[])
+    pp.add_argument("--out", default="/app/work/parsed")
+
+    a = ap.parse_args(argv)
+    if a.cmd == "inspect":
+        return cmd_inspect(a.input_dir, a.out)
+    if a.cmd == "parse":
+        return cmd_parse(a.tex, a.bib, a.log, a.out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
