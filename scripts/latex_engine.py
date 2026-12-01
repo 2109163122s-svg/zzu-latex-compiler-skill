@@ -63,11 +63,36 @@ def count_unescaped_braces(line: str) -> tuple[int, int]:
     return opens, closes
 
 
+def evaluate_tabular_row(row_text: str, declared: int, rel_path: str, row_line: int) -> dict | None:
+    """Evaluate a complete logical tabular row (possibly spanning multiple physical lines)."""
+    cleaned = re.sub(r"\\(?:rowcolor|cellcolor)(?:\[[^\]]*\])?\{[^}]*\}", "", row_text)
+    cleaned = re.sub(r"\\(?:toprule|midrule|bottomrule|hline|cline\{[^}]*\}|cmidrule(?:\([^)]*\))?\{[^}]*\})", "", cleaned)
+    if "\\multirow" in cleaned:
+        return {"file": rel_path, "line": row_line, "code": "table_columns_unverifiable", "severity": "warning",
+                "root_cause": "Row uses \\multirow; static column count cannot be guaranteed",
+                "suggested_fix": "Verify \\multirow and \\cline alignment manually"}
+    mc_cols = 0
+    mc_spans = re.findall(r"\\multicolumn\{(\d+)\}\{[^}]*\}\{", cleaned)
+    for sp in mc_spans:
+        mc_cols += int(sp)
+    # Count '&' separators outside braces; each \multicolumn occupies 1 '&'-delimited slot
+    slots = count_row_ampersands(cleaned) + 1
+    actual_cells = slots - len(mc_spans) + mc_cols
+    if declared > 0 and actual_cells != declared:
+        return {"file": rel_path, "line": row_line, "code": "table_column_mismatch", "severity": "error",
+                "declared_cols": declared, "actual_cells": actual_cells,
+                "root_cause": f"Row has {actual_cells} cells but tabular declares {declared} columns",
+                "suggested_fix": f"Adjust row '&' count or update tabular spec to {actual_cells} columns"}
+    return None
+
+
 def check_env_and_braces(lines: list[dict], rel_path: str) -> list[dict]:
     diags = []
     env_stack = []
     brace_depth = 0
     tab_col_stack = []
+    tab_row_buf = []
+    tab_row_start = None
 
     for item in lines:
         lno = item["line"]
@@ -82,10 +107,12 @@ def check_env_and_braces(lines: list[dict], rel_path: str) -> list[dict]:
                           "root_cause": "Extra closing brace '}'", "suggested_fix": "Remove stray '}' or add matching '{'"})
             brace_depth = 0
 
-        # Track tabular environments and row cell counts
+        # Track tabular environments and multi-line row buffers
         tm = TABULAR_RE.search(code)
         if tm:
             tab_col_stack.append(count_tabular_cols(tm.group(1)))
+            tab_row_buf.clear()
+            tab_row_start = None
 
         for bm in BEGIN_RE.finditer(code):
             env_stack.append((bm.group(1), lno))
@@ -93,6 +120,8 @@ def check_env_and_braces(lines: list[dict], rel_path: str) -> list[dict]:
             ename = em.group(1)
             if ename in ("tabular", "tabular*") and tab_col_stack:
                 tab_col_stack.pop()
+                tab_row_buf.clear()
+                tab_row_start = None
             if not env_stack:
                 diags.append({"file": rel_path, "line": lno, "code": "unbalanced_environment", "severity": "error",
                               "env": ename, "root_cause": f"Unexpected \\end{{{ename}}} without matching \\begin",
@@ -106,16 +135,20 @@ def check_env_and_braces(lines: list[dict], rel_path: str) -> list[dict]:
             else:
                 env_stack.pop()
 
-        if tab_col_stack and "&" in code and "\\begin{tabular" not in code and "\\end{tabular" not in code and "\\\\" in code:
-            declared = tab_col_stack[-1]
-            # Exclude \multicolumn cells from strict mismatch if present
-            if "\\multicolumn" not in code:
-                cells = count_row_ampersands(code) + 1
-                if declared > 0 and cells != declared:
-                    diags.append({"file": rel_path, "line": lno, "code": "table_column_mismatch", "severity": "error",
-                                  "declared_cols": declared, "actual_cells": cells,
-                                  "root_cause": f"Row has {cells} cells but tabular declares {declared} columns",
-                                  "suggested_fix": f"Adjust row '&' count or update tabular spec to {cells} columns"})
+        if tab_col_stack and "\\begin{tabular" not in code and "\\end{tabular" not in code:
+            stripped = re.sub(r"\\(?:toprule|midrule|bottomrule|hline|cline\{[^}]*\}|cmidrule(?:\([^)]*\))?\{[^}]*\})", "", code).strip()
+            if stripped:
+                if tab_row_start is None:
+                    tab_row_start = lno
+                tab_row_buf.append(code)
+                if "\\\\" in code:
+                    joined = " ".join(tab_row_buf)
+                    if "&" in joined:
+                        res = evaluate_tabular_row(joined, tab_col_stack[-1], rel_path, tab_row_start)
+                        if res:
+                            diags.append(res)
+                    tab_row_buf.clear()
+                    tab_row_start = None
 
     for open_env, open_line in env_stack:
         diags.append({"file": rel_path, "line": open_line, "code": "unbalanced_environment", "severity": "error",
@@ -154,6 +187,14 @@ def cmd_diagnose(inv_path: str, out_path: str) -> int:
                               "suggested_fix": f"Rename duplicate \\label{{{k}}}"})
             else:
                 all_labels[k] = lb
+
+    # Duplicate package loads in the same file
+    for pkg_name, occs in all_pkgs.items():
+        if len(occs) >= 2:
+            for rel, lno in occs[1:]:
+                diags.append({"file": rel, "line": lno, "code": "duplicate_package_load", "severity": "error",
+                              "package": pkg_name, "root_cause": f"Package '{pkg_name}' loaded multiple times (first at line {occs[0][1]})",
+                              "suggested_fix": f"Remove duplicate \\usepackage{{{pkg_name}}} at line {lno}"})
 
     # Package conflicts
     for c in rules.get("package_conflicts", []):
@@ -226,6 +267,24 @@ def cmd_diagnose(inv_path: str, out_path: str) -> int:
                               "asset": gp, "root_cause": f"Graphics file '{gp}' not found in project directory",
                               "suggested_fix": f"Provide '{gp}' or fix relative path"})
 
+    # Unresolved bibliography wiring (\cite used without \bibliography / \addbibresource / thebibliography)
+    has_any_cites = any(f.get("cites") for f in inv.get("files", []))
+    has_any_bib_cmd = any(f.get("has_bibliography_cmd") for f in inv.get("files", []))
+    if has_any_cites and not has_any_bib_cmd:
+        bib_files = inv.get("bib_files") or []
+        main_end_line = 1
+        for f in inv.get("files", []):
+            if f["rel_path"] == main_file and f.get("lines"):
+                main_end_line = f["lines"][-1]["line"]
+                for ln in f["lines"]:
+                    if "\\end{document}" in strip_comment(ln["text"]):
+                        main_end_line = ln["line"]
+                        break
+        diags.append({"file": main_file, "line": main_end_line, "code": "unresolved_bibliography", "severity": "error",
+                      "bib_files": bib_files,
+                      "root_cause": "Project uses \\cite{...} without \\bibliography, \\addbibresource, or thebibliography",
+                      "suggested_fix": f"Insert \\bibliographystyle{{plain}} and \\bibliography{{{os.path.splitext(bib_files[0])[0]}}} before \\end{{document}}" if bib_files else "Provide a .bib file and \\bibliography{...}"})
+
     # Missing custom .cls check
     if doc_cls:
         cname = doc_cls["name"].lower()
@@ -283,8 +342,21 @@ def cmd_fix(inv_path: str, diag_path: str, out_dir: str, draft_path: str) -> int
         lines = [item["text"] for item in f["lines"]]
         f_diags = diags_by_file.get(rel, [])
         fixed_tabular_lines = set()
+        file_edits = []
 
-        # 1. Fix mismatched \end{...}, package conflicts, and table column mismatches
+        def rec_file(line: int, orig: str, upd: str, cat: str, reason: str):
+            if orig == upd:
+                return
+            file_edits.append({
+                "file": rel,
+                "line": line,
+                "original": orig,
+                "updated": upd,
+                "category": cat,
+                "reason": reason,
+            })
+
+        # 1. Fix mismatched \end{...}, package conflicts, duplicate packages, and table column mismatches
         for d in f_diags:
             if d["code"] == "unbalanced_environment" and d.get("open_env") and d.get("close_env"):
                 idx = d["line"] - 1
@@ -293,8 +365,8 @@ def cmd_fix(inv_path: str, diag_path: str, out_dir: str, draft_path: str) -> int
                     upd = orig.replace(f"\\end{{{d['close_env']}}}", f"\\end{{{d['open_env']}}}", 1)
                     if upd != orig:
                         lines[idx] = upd
-                        record_edit(rel, d["line"], orig, upd, "unbalanced_environment",
-                                    f"Matched \\end{{{d['open_env']}}} to \\begin{{{d['open_env']}}} (line {d['open_line']})")
+                        rec_file(d["line"], orig, upd, "unbalanced_environment",
+                                 f"Matched \\end{{{d['open_env']}}} to \\begin{{{d['open_env']}}} (line {d['open_line']})")
             elif d["code"] == "package_conflict":
                 idx = d["line"] - 1
                 if 0 <= idx < len(lines):
@@ -303,9 +375,16 @@ def cmd_fix(inv_path: str, diag_path: str, out_dir: str, draft_path: str) -> int
                     if drop and drop in orig and not orig.lstrip().startswith("%"):
                         upd = f"% [removed conflicting {drop}] " + orig
                         lines[idx] = upd
-                        record_edit(rel, d["line"], orig, upd, "package_conflict", d["root_cause"])
+                        rec_file(d["line"], orig, upd, "package_conflict", d["root_cause"])
+            elif d["code"] == "duplicate_package_load":
+                idx = d["line"] - 1
+                if 0 <= idx < len(lines):
+                    orig = lines[idx]
+                    if not orig.lstrip().startswith("%"):
+                        upd = f"% [removed duplicate {d.get('package', '')}] " + orig
+                        lines[idx] = upd
+                        rec_file(d["line"], orig, upd, "duplicate_package_load", d["root_cause"])
             elif d["code"] == "table_column_mismatch" and d.get("actual_cells") and d.get("declared_cols"):
-                # Expand nearest preceding tabular spec at most once
                 for i in range(min(d["line"] - 1, len(lines) - 1), -1, -1):
                     tm = TABULAR_RE.search(lines[i])
                     if tm:
@@ -318,10 +397,23 @@ def cmd_fix(inv_path: str, diag_path: str, out_dir: str, draft_path: str) -> int
                                 upd = orig.replace("{" + tm.group(1) + "}", "{" + new_spec + "}", 1)
                                 if upd != orig:
                                     lines[i] = upd
-                                    record_edit(rel, i + 1, orig, upd, "table_column_mismatch",
-                                                f"Expanded tabular spec from {d['declared_cols']} to {d['actual_cells']} columns")
+                                    rec_file(i + 1, orig, upd, "table_column_mismatch",
+                                             f"Expanded tabular spec from {d['declared_cols']} to {d['actual_cells']} columns")
                         break
-            elif d["code"] in ("unresolved_ref_key", "unresolved_cite_key", "missing_asset_or_cls", "duplicate_label"):
+            elif d["code"] == "unresolved_bibliography":
+                bib_files = d.get("bib_files") or inv.get("bib_files") or []
+                idx = d["line"] - 1
+                if bib_files and 0 <= idx < len(lines):
+                    stem = os.path.splitext(bib_files[0])[0].replace("\\", "/")
+                    orig = lines[idx]
+                    bib_block = f"\\bibliographystyle{{plain}}\n\\bibliography{{{stem}}}\n"
+                    upd = bib_block + orig if "\\end{document}" in strip_comment(orig) else orig + "\n" + bib_block.rstrip("\n")
+                    lines[idx] = upd
+                    rec_file(d["line"], orig, upd, "unresolved_bibliography",
+                             f"Added \\bibliographystyle{{plain}} and \\bibliography{{{stem}}} so \\cite keys resolve")
+                else:
+                    unresolved.append(d)
+            elif d["code"] in ("unbalanced_braces", "unresolved_ref_key", "unresolved_cite_key", "missing_asset_or_cls", "duplicate_label", "table_columns_unverifiable"):
                 unresolved.append(d)
 
         # 2. Add missing required packages & reorder hyperref in main file preamble (preserving 1-based line indices!)
@@ -337,8 +429,8 @@ def cmd_fix(inv_path: str, diag_path: str, out_dir: str, draft_path: str) -> int
                     orig_h = lines[h_idx]
                     upd_h = f"% [moved hyperref] {orig_h}"
                     lines[h_idx] = upd_h
-                    record_edit(rel, h_idx + 1, orig_h, upd_h, "package_order_violation",
-                                "Reordered \\usepackage{hyperref} to load after standard packages and before cleveref")
+                    rec_file(h_idx + 1, orig_h, upd_h, "package_order_violation",
+                             "Reordered \\usepackage{hyperref} to load after standard packages and before cleveref")
 
                 if all_missing_pkgs or move_h:
                     anchor_idx = c_idx
@@ -347,35 +439,52 @@ def cmd_fix(inv_path: str, diag_path: str, out_dir: str, draft_path: str) -> int
                     if move_h:
                         prefix += orig_h + "\n"
                     elif h_idx is not None and all_missing_pkgs:
-                        # hyperref is already after other packages, insert missing_pkgs before hyperref
                         anchor_idx = h_idx
                         orig_anchor = lines[anchor_idx]
                     upd_anchor = prefix + orig_anchor
                     lines[anchor_idx] = upd_anchor
                     cat = "missing_required_package" if all_missing_pkgs else "package_order_violation"
                     rsn = (f"Added missing required package(s): {', '.join(all_missing_pkgs)}" if all_missing_pkgs else "") + ("; placed hyperref after standard packages" if move_h else "")
-                    record_edit(rel, anchor_idx + 1, orig_anchor, upd_anchor, cat, rsn.strip("; "))
+                    rec_file(anchor_idx + 1, orig_anchor, upd_anchor, cat, rsn.strip("; "))
 
-        # 3. Unclosed environments at EOF (e.g. missing \end{document} or \end{itemize})
+        # 3. Unclosed environments at EOF
         for d in f_diags:
             if d["code"] == "unbalanced_environment" and not d.get("close_env") and d.get("open_env"):
                 if lines:
                     orig_last = lines[-1]
                     upd_last = orig_last + f"\n\\end{{{d['open_env']}}}"
                     lines[-1] = upd_last
-                    record_edit(rel, len(lines), orig_last, upd_last, "unbalanced_environment",
-                                f"Closed unclosed \\begin{{{d['open_env']}}} from line {d['open_line']}")
+                    rec_file(len(lines), orig_last, upd_last, "unbalanced_environment",
+                             f"Closed unclosed \\begin{{{d['open_env']}}} from line {d['open_line']}")
+
+        # Compute exact original_span & fixed_span with cumulative line_offset in ascending line order
+        offset = 0
+        for fe in sorted(file_edits, key=lambda x: x["line"]):
+            edit_seq += 1
+            added = fe["updated"].count("\n") - fe["original"].count("\n")
+            l0 = fe["line"]
+            fe["edit_id"] = f"E{edit_seq:03d}"
+            fe["original_span"] = [l0, l0]
+            fe["fixed_span"] = [l0 + offset, l0 + offset + added]
+            fe["lines_added"] = added
+            offset += added
+            edits.append(fe)
 
         out_fp = os.path.join(out_dir, rel)
         os.makedirs(os.path.dirname(os.path.abspath(out_fp)), exist_ok=True)
         open(out_fp, "w", encoding="utf-8").write("\n".join(lines) + "\n")
 
-    # Copy .bib / .cls / .sty / asset files if present in base_dir
+    # Recursively copy .bib / .cls / .sty / .bst / graphic assets preserving relative paths
     base_dir = inv.get("base_dir", "")
     if base_dir and os.path.isdir(base_dir) and os.path.abspath(base_dir) != os.path.abspath(out_dir):
-        for fn in os.listdir(base_dir):
-            if fn.lower().endswith((".bib", ".cls", ".sty", ".bst")):
-                shutil.copy2(os.path.join(base_dir, fn), os.path.join(out_dir, fn))
+        for dp, _, fns in os.walk(base_dir):
+            for fn in sorted(fns):
+                if fn.lower().endswith((".bib", ".cls", ".sty", ".bst", ".png", ".pdf", ".jpg", ".jpeg", ".eps")):
+                    src_p = os.path.join(dp, fn)
+                    rel_a = os.path.relpath(src_p, base_dir)
+                    dst_p = os.path.join(out_dir, rel_a)
+                    os.makedirs(os.path.dirname(os.path.abspath(dst_p)), exist_ok=True)
+                    shutil.copy2(src_p, dst_p)
 
     draft = {
         "schema": "weekly-skill.latex_draft/1",

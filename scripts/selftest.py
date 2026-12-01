@@ -85,11 +85,11 @@ def main() -> int:
         assert p_out["files"] == 2 and p_out["bib_entries"] == 2
         inv_p = os.path.join(parsed_dir, "tex_inventory.json")
 
-        # 4-5. diagnose detects package_conflict, package_order_violation, missing_required_package (amsmath, booktabs), unbalanced_environment, table_column_mismatch
+        # 4-5. diagnose detects package_conflict, package_order_violation, missing_required_package, unbalanced_environment, table_column_mismatch, unresolved_bibliography
         diag_p = os.path.join(td, "diag.json")
         d_out = json.loads(run([PY, "-B", os.path.join(SCRIPTS, "latex_engine.py"), "diagnose", "--inventory", inv_p, "--out", diag_p]))
         d_codes = {x["code"] for x in json.load(open(diag_p, encoding="utf-8"))["diagnostics"]}
-        for req in ("package_conflict", "package_order_violation", "missing_required_package", "unbalanced_environment", "table_column_mismatch"):
+        for req in ("package_conflict", "package_order_violation", "missing_required_package", "unbalanced_environment", "table_column_mismatch", "unresolved_bibliography"):
             assert req in d_codes, f"Missing diag {req} in {d_codes}"
 
         # 6-8. fix repairs all of them, compile runs (or skips honestly if no TeX), verify --strict passes rc=0!
@@ -217,7 +217,70 @@ def main() -> int:
         run([PY, "-B", os.path.join(SCRIPTS, "make_result.py"), "finalize", "--case", case_p, "--answers", '{"status":"refused","status_reason":"Missing proprietary cls"}', "--out", ref_res])
         assert json.load(open(ref_res, encoding="utf-8"))["status"] == "refused"
 
-    print("ALL 30 LATEX-COMPILER REGRESSION & ADVERSARIAL SUITES PASSED!")
+        # 31. unresolved_bibliography auto-wired & build_report has multi-pass pdflatex->bibtex->pdflatex
+        main_fixed_txt = open(os.path.join(td, "out", "fixed_sources", "main.tex"), encoding="utf-8").read()
+        assert "\\bibliography{refs}" in main_fixed_txt
+        br_txt = open(os.path.join(td, "out", "build_report.md"), encoding="utf-8").read()
+        assert "bibtex main" in br_txt and "fixed_span=" in br_txt
+
+        # 32. duplicate_package_load detected & removed by fix
+        dup_tex = os.path.join(td, "dup.tex")
+        open(dup_tex, "w", encoding="utf-8").write("\\documentclass{article}\n\\usepackage{amsmath}\n\\usepackage{amsmath}\n\\begin{document}\nHi\n\\end{document}\n")
+        dup_p = os.path.join(td, "dup_p")
+        run([PY, "-B", os.path.join(SCRIPTS, "ingest_latex.py"), "parse", "--tex", dup_tex, "--out", dup_p])
+        dup_d = os.path.join(td, "dup_d.json")
+        run([PY, "-B", os.path.join(SCRIPTS, "latex_engine.py"), "diagnose", "--inventory", os.path.join(dup_p, "tex_inventory.json"), "--out", dup_d])
+        assert any(x["code"] == "duplicate_package_load" for x in json.load(open(dup_d, encoding="utf-8"))["diagnostics"])
+        run([PY, "-B", os.path.join(SCRIPTS, "latex_engine.py"), "fix", "--inventory", os.path.join(dup_p, "tex_inventory.json"), "--diagnostics", dup_d, "--out-dir", os.path.join(td, "dup_f"), "--draft", os.path.join(td, "dup_dr.json")])
+        run([PY, "-B", os.path.join(SCRIPTS, "verify_latex.py"), os.path.join(dup_p, "tex_inventory.json"), os.path.join(td, "dup_dr.json"), "--strict"])
+
+        # 33. original_span & fixed_span track cumulative line offset accurately
+        edits_main = [e for e in fin["tex_edits"] if e["file"] == "main.tex"]
+        assert any(e.get("original_span") and e.get("fixed_span") and e["fixed_span"][0] > e["original_span"][0] for e in edits_main), edits_main
+
+        # 34. Multi-line tabular row + \multicolumn + \rowcolor + \multirow warning
+        mt_tex = os.path.join(td, "mt.tex")
+        open(mt_tex, "w", encoding="utf-8").write(
+            "\\documentclass{article}\n\\begin{document}\n\\begin{tabular}{ccc}\n"
+            "\\rowcolor{gray} A & B &\n C & D \\\\\n"
+            "\\multicolumn{2}{c}{AB} & C \\\\\n"
+            "\\multirow{2}{*}{M} & X & Y \\\\\n"
+            "\\end{tabular}\n\\end{document}\n"
+        )
+        mt_p = os.path.join(td, "mt_p")
+        run([PY, "-B", os.path.join(SCRIPTS, "ingest_latex.py"), "parse", "--tex", mt_tex, "--out", mt_p])
+        mt_d = os.path.join(td, "mt_d.json")
+        run([PY, "-B", os.path.join(SCRIPTS, "latex_engine.py"), "diagnose", "--inventory", os.path.join(mt_p, "tex_inventory.json"), "--out", mt_d])
+        mt_codes = [x["code"] for x in json.load(open(mt_d, encoding="utf-8"))["diagnostics"]]
+        assert "table_column_mismatch" in mt_codes and "table_columns_unverifiable" in mt_codes, mt_codes
+
+        # 35. unbalanced_braces propagates to unresolved_issues when not auto-fixed
+        ub_tex = os.path.join(td, "ub.tex")
+        open(ub_tex, "w", encoding="utf-8").write("\\documentclass{article}\n\\begin{document}\nUnclosed {brace.\n\\end{document}\n")
+        ub_p = os.path.join(td, "ub_p")
+        run([PY, "-B", os.path.join(SCRIPTS, "ingest_latex.py"), "parse", "--tex", ub_tex, "--out", ub_p])
+        ub_d = os.path.join(td, "ub_d.json")
+        run([PY, "-B", os.path.join(SCRIPTS, "latex_engine.py"), "diagnose", "--inventory", os.path.join(ub_p, "tex_inventory.json"), "--out", ub_d])
+        ub_dr = os.path.join(td, "ub_dr.json")
+        run([PY, "-B", os.path.join(SCRIPTS, "latex_engine.py"), "fix", "--inventory", os.path.join(ub_p, "tex_inventory.json"), "--diagnostics", ub_d, "--out-dir", os.path.join(td, "ub_f"), "--draft", ub_dr])
+        assert any(u["code"] == "unbalanced_braces" for u in json.load(open(ub_dr, encoding="utf-8"))["unresolved_issues"])
+
+        # 36. Subdirectory .bib and figure assets copied recursively into fixed_sources
+        sub_proj = os.path.join(td, "sub_proj")
+        os.makedirs(os.path.join(sub_proj, "refs"), exist_ok=True)
+        os.makedirs(os.path.join(sub_proj, "figs"), exist_ok=True)
+        open(os.path.join(sub_proj, "refs", "sub.bib"), "w", encoding="utf-8").write("@article{k1, author={A}, title={T}, year={2024}}\n")
+        open(os.path.join(sub_proj, "figs", "fig1.png"), "wb").write(b"PNG")
+        open(os.path.join(sub_proj, "main.tex"), "w", encoding="utf-8").write("\\documentclass{article}\n\\usepackage{graphicx}\n\\begin{document}\n\\includegraphics{figs/fig1.png}\n\\cite{k1}\n\\end{document}\n")
+        sp_p = os.path.join(td, "sp_p")
+        run([PY, "-B", os.path.join(SCRIPTS, "ingest_latex.py"), "parse", "--tex", os.path.join(sub_proj, "main.tex"), "--out", sp_p])
+        sp_d = os.path.join(td, "sp_d.json")
+        run([PY, "-B", os.path.join(SCRIPTS, "latex_engine.py"), "diagnose", "--inventory", os.path.join(sp_p, "tex_inventory.json"), "--out", sp_d])
+        sp_f = os.path.join(td, "sp_f")
+        run([PY, "-B", os.path.join(SCRIPTS, "latex_engine.py"), "fix", "--inventory", os.path.join(sp_p, "tex_inventory.json"), "--diagnostics", sp_d, "--out-dir", sp_f, "--draft", os.path.join(td, "sp_dr.json")])
+        assert os.path.exists(os.path.join(sp_f, "refs", "sub.bib")) and os.path.exists(os.path.join(sp_f, "figs", "fig1.png"))
+
+    print("ALL 36 LATEX-COMPILER REGRESSION & ADVERSARIAL SUITES PASSED!")
     return 0
 
 

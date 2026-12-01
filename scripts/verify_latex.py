@@ -71,7 +71,10 @@ def verify(inv: dict, draft: dict, compile_rec: dict | None = None, strict: bool
     for ff in fixed_parsed:
         rel = ff["rel_path"]
         for d in latex_engine.check_env_and_braces(ff.get("lines", []), rel):
-            errors.append({"code": d["code"], "file": rel, "line": d["line"], "detail": d["root_cause"]})
+            if d.get("severity") == "warning":
+                warnings.append({"code": d["code"], "file": rel, "line": d["line"], "detail": d["root_cause"]})
+            else:
+                errors.append({"code": d["code"], "file": rel, "line": d["line"], "detail": d["root_cause"]})
         for p in ff.get("packages", []):
             all_pkgs.setdefault(p["name"], []).append((rel, p["line"]))
         for lb in ff.get("labels", []):
@@ -80,6 +83,18 @@ def verify(inv: dict, draft: dict, compile_rec: dict | None = None, strict: bool
                 errors.append({"code": "duplicate_label", "file": rel, "line": lb["line"], "detail": f"Duplicate \\label{{{k}}}"})
             else:
                 all_labels[k] = lb
+
+    # Duplicate package loads
+    for pkg_name, occs in all_pkgs.items():
+        if len(occs) >= 2:
+            errors.append({"code": "duplicate_package_load", "package": pkg_name,
+                           "detail": f"Package '{pkg_name}' loaded {len(occs)} times in preamble"})
+
+    # Unresolved bibliography wiring
+    has_any_cites = any(ff.get("cites") for ff in fixed_parsed)
+    has_any_bib_cmd = any(ff.get("has_bibliography_cmd") or re.search(r"\\(?:bibliography|addbibresource|printbibliography)\b|\\begin\{thebibliography\}", "\n".join(x["text"] for x in ff.get("lines", []))) for ff in fixed_parsed)
+    if has_any_cites and not has_any_bib_cmd:
+        errors.append({"code": "unresolved_bibliography", "detail": "Project uses \\cite{...} without \\bibliography, \\addbibresource, or thebibliography"})
 
     # Package conflicts
     for c in rules.get("package_conflicts", []):

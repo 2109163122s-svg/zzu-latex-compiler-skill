@@ -146,6 +146,10 @@ def parse_tex_file(path: str, base_dir: str) -> dict:
         "bibitems": bibitems,
         "has_begin_document": any("\\begin{document}" in strip_comment(ln) for ln in lines),
         "has_end_document": any("\\end{document}" in strip_comment(ln) for ln in lines),
+        "has_bibliography_cmd": any(
+            re.search(r"\\(?:bibliography|addbibresource|printbibliography)\b|\\begin\{thebibliography\}", strip_comment(ln))
+            for ln in lines
+        ),
     }
 
 
@@ -169,24 +173,28 @@ def cmd_inspect(input_dir: str, out_path: str | None) -> int:
         print(json.dumps({"fatal": "not_found", "input_dir": os.path.abspath(input_dir)}, ensure_ascii=False, indent=2))
         return 2
 
-    for dp, _, fns in os.walk(input_dir):
-        for fn in sorted(fns):
-            fp = os.path.join(dp, fn)
-            ext = os.path.splitext(fn)[1].lower()
-            rel = os.path.relpath(fp, input_dir).replace("\\", "/")
-            entry = {"path": fp, "rel": rel, "bytes": os.path.getsize(fp)}
-            if fn.lower() in INSTRUCTION_NAMES or "contract" in fn.lower():
-                info["instruction_files"].append(entry)
-            elif ext in TEX_EXTS:
-                info["tex_files"].append(entry)
-            elif ext in BIB_EXTS:
-                info["bib_files"].append(entry)
-            elif ext in CLS_EXTS:
-                info["cls_sty_files"].append(entry)
-            elif ext in LOG_EXTS:
-                info["log_files"].append(entry)
-            else:
-                info["asset_files"].append(entry)
+    try:
+        for dp, _, fns in os.walk(input_dir):
+            for fn in sorted(fns):
+                fp = os.path.join(dp, fn)
+                ext = os.path.splitext(fn)[1].lower()
+                rel = os.path.relpath(fp, input_dir).replace("\\", "/")
+                entry = {"path": fp, "rel": rel, "bytes": os.path.getsize(fp)}
+                if fn.lower() in INSTRUCTION_NAMES or "contract" in fn.lower():
+                    info["instruction_files"].append(entry)
+                elif ext in TEX_EXTS:
+                    info["tex_files"].append(entry)
+                elif ext in BIB_EXTS:
+                    info["bib_files"].append(entry)
+                elif ext in CLS_EXTS:
+                    info["cls_sty_files"].append(entry)
+                elif ext in LOG_EXTS:
+                    info["log_files"].append(entry)
+                else:
+                    info["asset_files"].append(entry)
+    except PermissionError as exc:
+        print(json.dumps({"fatal": "permission_denied", "input_dir": os.path.abspath(input_dir), "message": str(exc)}, ensure_ascii=False, indent=2))
+        return 5
 
     # Identify main tex file (contains \documentclass)
     for tf in info["tex_files"]:
@@ -261,11 +269,12 @@ def cmd_parse(tex_path: str, bib_paths: list[str], log_paths: list[str], out_dir
         print(json.dumps(err))
         return 4
 
-    # Auto-discover sibling .bib / .cls / .log if not explicitly provided
+    # Auto-discover .bib / .cls / .sty recursively if not explicitly provided
     if not bib_paths:
-        for fn in sorted(os.listdir(base_dir)):
-            if fn.lower().endswith(".bib"):
-                bib_paths.append(os.path.join(base_dir, fn))
+        for dp, _, fns in os.walk(base_dir):
+            for fn in sorted(fns):
+                if fn.lower().endswith(".bib"):
+                    bib_paths.append(os.path.join(dp, fn))
 
     bib_entries = []
     for bp in bib_paths:

@@ -191,13 +191,26 @@ def cmd_finalize(case_path: str, inv_path: str | None, diag_path: str | None, dr
 
     json.dump(res, open(out_path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 
+    stem = os.path.splitext(main_fn)[0]
+    has_bib = any(fn.lower().endswith(".bib") for fn in exported_files)
+    if has_bib:
+        repro_cmds = f"pdflatex -interaction=nonstopmode -halt-on-error {main_fn}\nbibtex {stem}\npdflatex -interaction=nonstopmode -halt-on-error {main_fn}\npdflatex -interaction=nonstopmode -halt-on-error {main_fn}"
+    else:
+        repro_cmds = f"pdflatex -interaction=nonstopmode -halt-on-error {main_fn}\npdflatex -interaction=nonstopmode -halt-on-error {main_fn}"
+
+    span_rows = [
+        f"- `{e.get('edit_id')}` (`{e.get('file')}`): `original_span={e.get('original_span')}` → `fixed_span={e.get('fixed_span')}` (`{e.get('category')}`)"
+        for e in res["tex_edits"]
+    ]
     report_lines = [
         f"# LaTeX Build & Repair Report (`{res['case_id']}`)",
         f"- Status: **{status}** (`verification_scope`: `{res['verification_scope']}`)",
         f"- Exported Sources: `{exported_files}`",
         f"- Edits Applied: **{len(res['tex_edits'])}**, Unresolved Issues: **{len(unresolved)}**",
-        "\n## Reproducible Build Command\n```bash\npdflatex -interaction=nonstopmode -halt-on-error " + main_fn + "\n```",
+        "\n## Reproducible Build Commands (Multi-Pass Convergence)\n```bash\n" + repro_cmds + "\n```",
     ]
+    if span_rows:
+        report_lines.append("\n## Line-Offset Traceability\n" + "\n".join(span_rows))
     open(os.path.join(out_dir, "build_report.md"), "w", encoding="utf-8").write("\n".join(report_lines) + "\n")
 
     print(json.dumps({"out": os.path.abspath(out_path), "status": status, "verification_scope": res["verification_scope"], "edits": len(res["tex_edits"]), "exported_files": len(exported_files)}, ensure_ascii=False, indent=2))

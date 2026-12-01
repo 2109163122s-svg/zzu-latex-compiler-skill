@@ -8,7 +8,7 @@
 | `verification_scope` | string | `compiled_and_verified`（真实 TeX 多轮编译并验证通过）或 `static_ast_only`（环境无 TeX 编译器，仅静态 AST/交叉引用/门禁校验） |
 | `compilation_verified` | boolean | 是否经过真实 TeX 发行版编译并生成 PDF |
 | `compile_record` | object | 编译命令、引擎版本、编译轮次、退出码、生成的 PDF 页数及日志告警/错误摘要 |
-| `tex_edits` | array | 逐条源码修改记录（`edit_id`, `file`, `line`, `original`, `updated`, `category`, `reason`）；`original` 须与 `tex_inventory.json` 逐行一致 |
+| `tex_edits` | array | 逐条源码修改记录（`edit_id`, `file`, `line`, `original_span`, `fixed_span`, `lines_added`, `original`, `updated`, `category`, `reason`）；`original` 须与 `tex_inventory.json` 逐行一致 |
 | `diagnostics` | array | 定位到的源码问题（`file`, `line`, `code`, `severity`, `root_cause`, `suggested_fix`） |
 | `unresolved_issues` | array | 未能自动解决且须人工或环境补齐的问题（如缺失 `.cls` 模板、缺失图档、缺失 `.bib` 条目或无 TeX 引擎） |
 | `not_reported` | array | 缺失材料、未提供字段或未验证项清单 |

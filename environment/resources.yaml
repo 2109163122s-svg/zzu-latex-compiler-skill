@@ -1,7 +1,7 @@
 schema: weekly-skill.resources/1
 name: zzu-latex-compiler-skill
-version: "1.0.0"
-entry_skill: ../SKILL.md
+version: "1.1.0"
+entry_skill: SKILL.md
 runtime:
   python: "3.10+"
   optional_python_packages:
@@ -14,8 +14,10 @@ runtime:
     - biber
     - latexmk
     - chktex
-  notes: "All static AST, package-conflict, table-column, cross-reference, and 7-dimension verification scripts run with Python standard library only. Real multi-pass compilation runs automatically when TeX binaries are present in PATH and honestly reports static_ast_only when absent."
+  notes: "All static AST, package-conflict, multi-line table-column, cross-reference, bibliography-wiring, and 7-dimension verification scripts run with Python standard library only. Real multi-pass compilation runs automatically when TeX binaries are present in PATH and honestly reports static_ast_only when absent."
 paths:
-  scripts_dir: ../scripts
-  references_dir: ../references
-  examples_dir: ../examples
+  skill_root_container: /skills/weekly-skill
+  skill_root_local: ./submission
+  scripts_dir: scripts
+  references_dir: references
+  examples_dir: examples
