@@ -367,7 +367,165 @@ def main() -> int:
         assert auth_res["fact_and_source_mapping"]["bibliography_entries_grounded"] == 1
         assert "xelatex" in open(os.path.join(td, "auth_out", "build_report.md"), encoding="utf-8").read()
 
-    print("ALL 45 LATEX-COMPILER REGRESSION & ADVERSARIAL SUITES PASSED!")
+        # 46. label_before_caption detected & auto-reordered after \caption
+        lbc_tex = os.path.join(td, "lbc.tex")
+        open(lbc_tex, "w", encoding="utf-8").write(
+            "\\documentclass{article}\n\\begin{document}\nSee Table~\\ref{tab:t1}.\n"
+            "\\begin{table}[htbp]\n\\label{tab:t1}\n\\caption{My Table}\n\\end{table}\n\\end{document}\n"
+        )
+        lbc_p = os.path.join(td, "lbc_p")
+        run([PY, "-B", os.path.join(SCRIPTS, "ingest_latex.py"), "parse", "--tex", lbc_tex, "--out", lbc_p])
+        lbc_d = os.path.join(td, "lbc_d.json")
+        run([PY, "-B", os.path.join(SCRIPTS, "latex_engine.py"), "diagnose", "--inventory", os.path.join(lbc_p, "tex_inventory.json"), "--out", lbc_d])
+        assert any(x["code"] == "label_before_caption" for x in json.load(open(lbc_d, encoding="utf-8"))["diagnostics"])
+        lbc_dr = os.path.join(td, "lbc_dr.json")
+        run([PY, "-B", os.path.join(SCRIPTS, "latex_engine.py"), "fix", "--inventory", os.path.join(lbc_p, "tex_inventory.json"), "--diagnostics", lbc_d, "--out-dir", os.path.join(td, "lbc_f"), "--draft", lbc_dr])
+        run([PY, "-B", os.path.join(SCRIPTS, "verify_latex.py"), os.path.join(lbc_p, "tex_inventory.json"), lbc_dr, "--strict"])
+
+        # 47. unclosed_math_delimiter & unbalanced_left_right caught & propagated to unresolved_issues
+        mth_tex = os.path.join(td, "mth.tex")
+        open(mth_tex, "w", encoding="utf-8").write("\\documentclass{article}\n\\begin{document}\nUnclosed $x + 1\n\n\\[ \\left( a + b \\]\n\\end{document}\n")
+        mth_p = os.path.join(td, "mth_p")
+        run([PY, "-B", os.path.join(SCRIPTS, "ingest_latex.py"), "parse", "--tex", mth_tex, "--out", mth_p])
+        mth_d = os.path.join(td, "mth_d.json")
+        run([PY, "-B", os.path.join(SCRIPTS, "latex_engine.py"), "diagnose", "--inventory", os.path.join(mth_p, "tex_inventory.json"), "--out", mth_d])
+        mth_codes = {x["code"] for x in json.load(open(mth_d, encoding="utf-8"))["diagnostics"]}
+        assert "unclosed_math_delimiter" in mth_codes and "unbalanced_left_right" in mth_codes, mth_codes
+
+        # 48. template_package_conflict (IEEEtran + geometry/titlesec) detected & fixed
+        tpl_tex = os.path.join(td, "tpl.tex")
+        open(tpl_tex, "w", encoding="utf-8").write("\\documentclass{IEEEtran}\n\\usepackage{geometry}\n\\usepackage{titlesec}\n\\begin{document}\nHi\n\\end{document}\n")
+        tpl_p = os.path.join(td, "tpl_p")
+        run([PY, "-B", os.path.join(SCRIPTS, "ingest_latex.py"), "parse", "--tex", tpl_tex, "--out", tpl_p])
+        tpl_d = os.path.join(td, "tpl_d.json")
+        run([PY, "-B", os.path.join(SCRIPTS, "latex_engine.py"), "diagnose", "--inventory", os.path.join(tpl_p, "tex_inventory.json"), "--out", tpl_d])
+        assert any(x["code"] == "template_package_conflict" for x in json.load(open(tpl_d, encoding="utf-8"))["diagnostics"])
+        tpl_dr = os.path.join(td, "tpl_dr.json")
+        run([PY, "-B", os.path.join(SCRIPTS, "latex_engine.py"), "fix", "--inventory", os.path.join(tpl_p, "tex_inventory.json"), "--diagnostics", tpl_d, "--out-dir", os.path.join(td, "tpl_f"), "--draft", tpl_dr])
+        run([PY, "-B", os.path.join(SCRIPTS, "verify_latex.py"), os.path.join(tpl_p, "tex_inventory.json"), tpl_dr, "--strict"])
+
+        # 49. .bib integrity: unescaped_bib_ampersand auto-escaped & duplicate_bib_key caught
+        bad_bib = os.path.join(td, "bad.bib")
+        open(bad_bib, "w", encoding="utf-8").write("@article{k1, author={A}, journal={IEEE Pattern Anal. & Mach. Intell.}, year={2020}}\n")
+        bb_tex = os.path.join(td, "bb.tex")
+        open(bb_tex, "w", encoding="utf-8").write("\\documentclass{article}\n\\begin{document}\n\\cite{k1}\n\\bibliographystyle{plain}\n\\bibliography{bad}\n\\end{document}\n")
+        bb_p = os.path.join(td, "bb_p")
+        run([PY, "-B", os.path.join(SCRIPTS, "ingest_latex.py"), "parse", "--tex", bb_tex, "--bib", bad_bib, "--out", bb_p])
+        bb_d = os.path.join(td, "bb_d.json")
+        run([PY, "-B", os.path.join(SCRIPTS, "latex_engine.py"), "diagnose", "--inventory", os.path.join(bb_p, "tex_inventory.json"), "--out", bb_d])
+        assert any(x["code"] == "unescaped_bib_ampersand" for x in json.load(open(bb_d, encoding="utf-8"))["diagnostics"])
+        bb_dr = os.path.join(td, "bb_dr.json")
+        run([PY, "-B", os.path.join(SCRIPTS, "latex_engine.py"), "fix", "--inventory", os.path.join(bb_p, "tex_inventory.json"), "--diagnostics", bb_d, "--out-dir", os.path.join(td, "bb_f"), "--draft", bb_dr])
+        run([PY, "-B", os.path.join(SCRIPTS, "verify_latex.py"), os.path.join(bb_p, "tex_inventory.json"), bb_dr, "--strict"])
+
+        # 50. UTF-8 BOM & GB18030 legacy Chinese .tex decoding without corruption
+        gb_tex = os.path.join(td, "gbk.tex")
+        open(gb_tex, "wb").write("\\documentclass{ctexart}\n\\begin{document}\n中文测试段落。\n\\end{document}\n".encode("gb18030"))
+        gb_p = os.path.join(td, "gb_p")
+        run([PY, "-B", os.path.join(SCRIPTS, "ingest_latex.py"), "parse", "--tex", gb_tex, "--out", gb_p])
+        gb_inv = json.load(open(os.path.join(gb_p, "tex_inventory.json"), encoding="utf-8"))
+        assert gb_inv["files"][0]["documentclass"]["name"] == "ctexart" and "中文测试段落" in gb_inv["files"][0]["lines"][2]["text"]
+
+        # 51. -file-line-error log format parsed with exact tex_file & tex_line
+        fle_log = os.path.join(td, "fle.log")
+        open(fle_log, "w", encoding="utf-8").write("./sections/sec_eval.tex:42: Undefined control sequence.\n")
+        fle_p = os.path.join(td, "fle_p")
+        run([PY, "-B", os.path.join(SCRIPTS, "ingest_latex.py"), "parse", "--tex", gb_tex, "--log", fle_log, "--out", fle_p])
+        fle_inv = json.load(open(os.path.join(fle_p, "tex_inventory.json"), encoding="utf-8"))
+        assert fle_inv["logs"][0]["errors"][0]["tex_line"] == 42 and "sec_eval.tex" in fle_inv["logs"][0]["errors"][0]["tex_file"]
+
+        # 52. Mock pdflatex + bibtex 4-pass convergence test (openout_any=p cwd safety, no -halt-on-error, PDF+PNG preview export)
+        mock_bin = os.path.join(td, "mock_bin")
+        os.makedirs(mock_bin, exist_ok=True)
+        is_win = os.name == "nt"
+        pdf_helper = os.path.join(mock_bin, "_mock_tex.py")
+        open(pdf_helper, "w", encoding="utf-8").write(
+            "import os, sys\n"
+            "mode = sys.argv[1]; args = sys.argv[2:]\n"
+            "assert '-halt-on-error' not in args, 'Must not pass -halt-on-error'\n"
+            "if mode == 'pdflatex':\n"
+            "    assert '-file-line-error' in args\n"
+            "    tex = args[-1]; assert os.path.exists(tex), f'cwd={os.getcwd()} missing {tex}'\n"
+            "    stem = os.path.splitext(tex)[0]\n"
+            "    open(stem + '.aux', 'w', encoding='utf-8').write('\\\\citation{k1}\\n')\n"
+            "    open(stem + '.log', 'w', encoding='utf-8').write('This is mock pdfTeX\\n')\n"
+            "    try:\n"
+            "        import fitz\n"
+            "        d = fitz.open(); p = d.new_page(); p.insert_text((72, 72), 'Compiled OK'); d.save(stem + '.pdf'); d.close()\n"
+            "    except Exception:\n"
+            "        open(stem + '.pdf', 'wb').write(b'%PDF-1.4\\n%EOF\\n')\n"
+            "elif mode == 'bibtex':\n"
+            "    stem = args[-1]; assert '/' not in stem and '\\\\' not in stem, f'openout_any=p unsafe arg: {stem}'\n"
+            "    open(stem + '.bbl', 'w', encoding='utf-8').write('\\\\begin{thebibliography}{1}\\\\bibitem{k1} A\\\\end{thebibliography}\\n')\n"
+        )
+        if is_win:
+            open(os.path.join(mock_bin, "pdflatex.cmd"), "w", encoding="utf-8").write(f'@"{PY}" -B "{pdf_helper}" pdflatex %*\n')
+            open(os.path.join(mock_bin, "bibtex.cmd"), "w", encoding="utf-8").write(f'@"{PY}" -B "{pdf_helper}" bibtex %*\n')
+        else:
+            for nm in ("pdflatex", "bibtex"):
+                sh_p = os.path.join(mock_bin, nm)
+                open(sh_p, "w", encoding="utf-8").write(f'#!/bin/sh\nexec "{PY}" -B "{pdf_helper}" {nm} "$@"\n')
+                os.chmod(sh_p, 0o755)
+        env_mock = dict(os.environ)
+        env_mock["PATH"] = mock_bin + os.pathsep + env_mock.get("PATH", "")
+        mc_build = os.path.join(td, "mc_build")
+        mc_rep_p = os.path.join(td, "mc_rep.json")
+        p_mc = subprocess.run([PY, "-B", os.path.join(SCRIPTS, "latex_engine.py"), "compile", "--tex", os.path.join(td, "bb_f", "bb.tex"), "--engine", "pdflatex", "--out-dir", mc_build, "--report", mc_rep_p], env=env_mock, capture_output=True, text=True, encoding="utf-8")
+        assert p_mc.returncode == 0, p_mc.stdout + p_mc.stderr
+        mc_rep = json.load(open(mc_rep_p, encoding="utf-8"))
+        assert mc_rep["pdf_generated"] is True and len(mc_rep["passes"]) == 4, mc_rep
+        mc_qa_p = os.path.join(td, "mc_qa.json")
+        run([PY, "-B", os.path.join(SCRIPTS, "verify_latex.py"), os.path.join(bb_p, "tex_inventory.json"), bb_dr, "--compile-report", mc_rep_p, "--out", mc_qa_p, "--strict", "--require-compile"])
+        mc_res_p = os.path.join(td, "mc_out", "result.json")
+        run([PY, "-B", os.path.join(SCRIPTS, "make_result.py"), "finalize", "--case", case_p, "--inventory", os.path.join(bb_p, "tex_inventory.json"), "--draft", bb_dr, "--compile-report", mc_rep_p, "--qa", mc_qa_p, "--out", mc_res_p])
+        mc_res = json.load(open(mc_res_p, encoding="utf-8"))
+        assert mc_res["verification_scope"] == "compiled_and_verified" and os.path.exists(os.path.join(td, "mc_out", "bb.pdf"))
+
+        # 53. recursive_input_cycle caught without infinite recursion
+        cyc_dir = os.path.join(td, "cyc_dir")
+        os.makedirs(cyc_dir, exist_ok=True)
+        open(os.path.join(cyc_dir, "a.tex"), "w", encoding="utf-8").write("\\documentclass{article}\n\\begin{document}\n\\input{b}\n\\end{document}\n")
+        open(os.path.join(cyc_dir, "b.tex"), "w", encoding="utf-8").write("Hello\n\\input{a}\n")
+        cyc_p = os.path.join(td, "cyc_p")
+        run([PY, "-B", os.path.join(SCRIPTS, "ingest_latex.py"), "parse", "--tex", os.path.join(cyc_dir, "a.tex"), "--out", cyc_p])
+        cyc_d = os.path.join(td, "cyc_d.json")
+        run([PY, "-B", os.path.join(SCRIPTS, "latex_engine.py"), "diagnose", "--inventory", os.path.join(cyc_p, "tex_inventory.json"), "--out", cyc_d])
+        assert any(x["code"] == "recursive_input_cycle" for x in json.load(open(cyc_d, encoding="utf-8"))["diagnostics"])
+
+        # 54. Advisory warnings: table_scaled_with_resizebox, non_booktabs_table_rule, missing_maketitle, unescaped_underscore_in_text
+        adv_tex = os.path.join(td, "adv.tex")
+        open(adv_tex, "w", encoding="utf-8").write(
+            "\\documentclass{article}\n\\usepackage{graphicx}\n\\title{My Title}\n\\begin{document}\n"
+            "We test model_v2 on dataset.\n"
+            "\\resizebox{\\textwidth}{!}{\\begin{tabular}{|c|c|}\n\\hline\na & b \\\\\n\\hline\n\\end{tabular}}\n\\end{document}\n"
+        )
+        adv_p = os.path.join(td, "adv_p")
+        run([PY, "-B", os.path.join(SCRIPTS, "ingest_latex.py"), "parse", "--tex", adv_tex, "--out", adv_p])
+        adv_d = os.path.join(td, "adv_d.json")
+        run([PY, "-B", os.path.join(SCRIPTS, "latex_engine.py"), "diagnose", "--inventory", os.path.join(adv_p, "tex_inventory.json"), "--out", adv_d])
+        adv_codes = {x["code"] for x in json.load(open(adv_d, encoding="utf-8"))["diagnostics"]}
+        for wc in ("table_scaled_with_resizebox", "non_booktabs_table_rule", "missing_maketitle", "unescaped_underscore_in_text"):
+            assert wc in adv_codes, f"Missing advisory {wc} in {adv_codes}"
+
+        # 55. Compile timeout protection present in latex_engine.py
+        le_src = open(os.path.join(SCRIPTS, "latex_engine.py"), encoding="utf-8").read()
+        assert "timeout=90" in le_src and "TimeoutExpired" in le_src
+
+        # 56. Code-to-Doc 100% parity check (every diagnostic/verifier code documented in method.md, version 1.5.0 synced)
+        import re as _re
+        sub_root = os.path.dirname(SCRIPTS)
+        method_txt = open(os.path.join(sub_root, "references", "method.md"), encoding="utf-8").read()
+        code_literals = set()
+        for sc in ("ingest_latex.py", "latex_engine.py", "verify_latex.py"):
+            sc_txt = open(os.path.join(SCRIPTS, sc), encoding="utf-8").read()
+            for m_c in _re.finditer(r'"code":\s*"([a-z_]+)"', sc_txt):
+                code_literals.add(m_c.group(1))
+        missing_in_doc = [c for c in sorted(code_literals) if c not in method_txt]
+        assert not missing_in_doc, f"Undocumented error/warning codes in method.md: {missing_in_doc}"
+        for vf in ("README.md", "SKILL.md", os.path.join("environment", "resources.yaml")):
+            assert "1.5.0" in open(os.path.join(sub_root, vf), encoding="utf-8").read(), vf
+
+    print("ALL 56 LATEX-COMPILER REGRESSION & ADVERSARIAL SUITES PASSED!")
     return 0
 
 

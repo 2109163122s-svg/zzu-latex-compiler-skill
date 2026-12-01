@@ -1,6 +1,6 @@
 skill:
   name: weekly-skill
-  version: 1.3.0
+  version: 1.5.0
   domain: latex-writing-and-compilation
   entrypoint: ../SKILL.md
 runtime:

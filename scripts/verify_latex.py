@@ -113,10 +113,31 @@ def verify(inv: dict, draft: dict, compile_rec: dict | None = None, strict: bool
         if has_bib and not has_style:
             errors.append({"code": "missing_bibliographystyle", "detail": "\\bibliography{...} used without \\bibliographystyle{...}"})
 
-    # Package conflicts
+    # Package conflicts & template-forbidden packages
     for c in rules.get("package_conflicts", []):
         if c["a"] in all_pkgs and c["b"] in all_pkgs:
             errors.append({"code": "package_conflict", "packages": [c["a"], c["b"]], "detail": c["reason"]})
+
+    doc_cls = next((ff["documentclass"] for ff in fixed_parsed if ff.get("documentclass")), None)
+    if doc_cls:
+        t_forb = (rules.get("template_forbidden_packages") or {}).get(doc_cls["name"].lower())
+        if t_forb:
+            for fp_pkg in t_forb.get("packages", []):
+                if fp_pkg in all_pkgs:
+                    errors.append({"code": "template_package_conflict", "package": fp_pkg, "documentclass": doc_cls["name"],
+                                   "detail": f"'{fp_pkg}' conflicts with class '{doc_cls['name']}': {t_forb['reason']}"})
+
+    # Re-audit .bib files inside fixed_dir (or fallback to inv bib_issues)
+    if fixed_dir and os.path.isdir(fixed_dir):
+        for dp, _, fns in os.walk(fixed_dir):
+            for fn in sorted(fns):
+                if fn.lower().endswith(".bib"):
+                    _, b_iss = ingest_latex.parse_bib_file(os.path.join(dp, fn), fixed_dir)
+                    for bi in b_iss:
+                        errors.append({"code": bi["code"], "file": bi["file"], "line": bi["line"], "detail": bi["root_cause"]})
+    else:
+        for bi in inv.get("bib_issues") or []:
+            errors.append({"code": bi["code"], "file": bi["file"], "line": bi["line"], "detail": bi["root_cause"]})
 
     # Hyperref load order
     if "hyperref" in all_pkgs:
@@ -172,6 +193,9 @@ def verify(inv: dict, draft: dict, compile_rec: dict | None = None, strict: bool
                 msg = {"code": "missing_asset_or_cls", "file": gr["file"], "line": gr["line"],
                        "detail": f"Missing graphics asset '{gp}'"}
                 (errors if pedantic else warnings).append(msg)
+
+    for cyc in inv.get("input_cycles") or []:
+        errors.append({"code": "recursive_input_cycle", "detail": f"Recursive \\input cycle involving '{cyc.get('target')}'"})
 
     # 7. Compilation check
     comp_avail = bool(compile_rec and compile_rec.get("compiler_available"))

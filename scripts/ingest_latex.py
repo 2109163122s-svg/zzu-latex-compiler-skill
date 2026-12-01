@@ -49,24 +49,57 @@ def strip_comment(line: str) -> str:
     return "".join(out)
 
 
-def parse_bib_file(path: str) -> list[dict]:
-    raw = open(path, encoding="utf-8", errors="replace").read()
-    entries = []
-    for m in BIB_ENTRY_RE.finditer(raw):
-        et = m.group(1).lower()
-        if et in ("string", "preamble", "comment"):
+FILE_LINE_ERR_RE = re.compile(r"^(\.?/?[^\s:]+\.tex):(\d+):\s*(.+)$")
+
+
+def decode_bytes_smart(raw_bytes: bytes) -> str:
+    for enc in ("utf-8-sig", "gb18030"):
+        try:
+            return raw_bytes.decode(enc)
+        except UnicodeDecodeError:
             continue
-        entries.append({"key": m.group(2).strip(), "entry_type": et, "source_file": os.path.basename(path)})
-    return entries
+    return raw_bytes.decode("utf-8", errors="replace")
+
+
+def parse_bib_file(path: str, base_dir: str | None = None) -> tuple[list[dict], list[dict]]:
+    raw = decode_bytes_smart(open(path, "rb").read())
+    rel = os.path.relpath(path, base_dir).replace("\\", "/") if base_dir else os.path.basename(path)
+    entries = []
+    issues = []
+    seen_keys = {}
+    lines = raw.splitlines()
+    for lno, ln in enumerate(lines, 1):
+        m = BIB_ENTRY_RE.search(ln)
+        if m:
+            et = m.group(1).lower()
+            if et in ("string", "preamble", "comment"):
+                continue
+            k = m.group(2).strip()
+            if k in seen_keys:
+                issues.append({"file": rel, "line": lno, "code": "duplicate_bib_key", "key": k, "first_line": seen_keys[k],
+                               "root_cause": f"Duplicate BibTeX entry key '{k}' (first at line {seen_keys[k]})"})
+            else:
+                seen_keys[k] = lno
+            entries.append({"key": k, "entry_type": et, "source_file": rel, "line": lno})
+        rest_ln = ln[m.end():] if m else ln
+        if not re.search(r"^\s*(?:url|doi|howpublished)\s*=", rest_ln, re.I):
+            # Detect unescaped '&' inside BibTeX text fields (causes Misplaced alignment tab & in .bbl)
+            if re.search(r"(?<!\\)&", strip_comment(rest_ln)):
+                issues.append({"file": rel, "line": lno, "code": "unescaped_bib_ampersand",
+                               "root_cause": "Unescaped '&' in BibTeX field breaks .bbl compilation; escape as '\\&'"})
+    return entries, issues
 
 
 def parse_log_file(path: str) -> dict:
-    raw = open(path, encoding="utf-8", errors="replace").read()
+    raw = decode_bytes_smart(open(path, "rb").read())
     lines = raw.splitlines()
     errors = []
     warnings = []
     for idx, ln in enumerate(lines, 1):
-        if ln.startswith("!"):
+        flm = FILE_LINE_ERR_RE.match(ln.strip())
+        if flm:
+            errors.append({"log_line": idx, "tex_file": flm.group(1), "tex_line": int(flm.group(2)), "message": flm.group(3).strip()})
+        elif ln.startswith("!"):
             ctx_line = None
             for nxt in lines[idx : idx + 4]:
                 lm = re.match(r"^l\.(\d+)\b", nxt.strip())
@@ -74,7 +107,7 @@ def parse_log_file(path: str) -> dict:
                     ctx_line = int(lm.group(1))
                     break
             errors.append({"log_line": idx, "tex_line": ctx_line, "message": ln.strip()})
-        elif "LaTeX Warning:" in ln or "Package " in ln and "Warning:" in ln:
+        elif "LaTeX Warning:" in ln or ("Package " in ln and "Warning:" in ln):
             warnings.append({"log_line": idx, "message": ln.strip()})
     return {"source_file": os.path.basename(path), "error_count": len(errors), "warning_count": len(warnings), "errors": errors[:50], "warnings": warnings[:50]}
 
@@ -83,7 +116,7 @@ def parse_tex_file(path: str, base_dir: str) -> dict:
     raw_bytes = open(path, "rb").read()
     if raw_bytes.startswith(b"PK\x03\x04") or b"\x00" in raw_bytes[:2048]:
         raise ValueError(f"Binary stream detected in {path}")
-    text = raw_bytes.decode("utf-8", errors="replace")
+    text = decode_bytes_smart(raw_bytes)
     lines = text.splitlines()
     rel = os.path.relpath(path, base_dir).replace("\\", "/")
 
@@ -338,13 +371,19 @@ def cmd_parse(tex_path: str | None, bib_paths: list[str], log_paths: list[str], 
     base_dir = os.path.dirname(os.path.abspath(tex_path))
     parsed_files = []
     seen_paths = set()
+    active_stack = []
     missing_subfiles = []
+    input_cycles = []
 
     def visit(fp: str):
         ap = os.path.abspath(fp)
+        if ap in active_stack:
+            input_cycles.append({"target": os.path.relpath(ap, base_dir).replace("\\", "/")})
+            return
         if ap in seen_paths:
             return
         seen_paths.add(ap)
+        active_stack.append(ap)
         info = parse_tex_file(ap, base_dir)
         parsed_files.append(info)
         for imp in info["inputs"]:
@@ -353,6 +392,7 @@ def cmd_parse(tex_path: str | None, bib_paths: list[str], log_paths: list[str], 
                 visit(sub_fp)
             else:
                 missing_subfiles.append({"parent": info["rel_path"], "line": imp["line"], "target": imp["target"]})
+        active_stack.pop()
 
     try:
         visit(tex_path)
@@ -370,13 +410,16 @@ def cmd_parse(tex_path: str | None, bib_paths: list[str], log_paths: list[str], 
                     bib_paths.append(os.path.join(dp, fn))
 
     bib_entries = []
+    bib_issues = []
     for bp in bib_paths:
         if not os.path.exists(bp):
             err = {"fatal": "not_found", "path": bp}
             json.dump(err, open(os.path.join(out_dir, "quality.json"), "w", encoding="utf-8"), indent=2)
             print(json.dumps(err))
             return 2
-        bib_entries.extend(parse_bib_file(bp))
+        ents, iss = parse_bib_file(bp, base_dir)
+        bib_entries.extend(ents)
+        bib_issues.extend(iss)
 
     logs = []
     for lp in log_paths:
@@ -398,8 +441,10 @@ def cmd_parse(tex_path: str | None, bib_paths: list[str], log_paths: list[str], 
         "total_lines": total_lines,
         "files": parsed_files,
         "missing_subfiles": missing_subfiles,
+        "input_cycles": input_cycles,
         "bib_files": [os.path.relpath(b, base_dir).replace("\\", "/") for b in bib_paths],
         "bib_entries": bib_entries,
+        "bib_issues": bib_issues,
         "local_cls_sty": local_cls,
         "logs": logs,
         "source_materials": [{"file": m["file"], "sha256_16": m["sha256_16"], "format": m["format"]} for m in materials],

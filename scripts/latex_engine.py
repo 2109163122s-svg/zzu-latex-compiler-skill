@@ -94,12 +94,44 @@ def check_env_and_braces(lines: list[dict], rel_path: str) -> list[dict]:
     tab_col_stack = []
     tab_row_buf = []
     tab_row_start = None
+    float_caption_stack = []  # list of [env_name, seen_caption_bool]
+    left_count = 0
+    right_count = 0
+    para_dollar_count = 0
+    para_dollar_line = None
+    in_verbatim = False
 
     for item in lines:
         lno = item["line"]
-        code = strip_comment(item["text"])
-        if not code.strip():
+        raw_text = item["text"]
+        if re.search(r"\\begin\{(?:verbatim|lstlisting|minted)\}", raw_text):
+            in_verbatim = True
+        if re.search(r"\\end\{(?:verbatim|lstlisting|minted)\}", raw_text):
+            in_verbatim = False
             continue
+        if in_verbatim:
+            continue
+
+        code = strip_comment(raw_text)
+        if not code.strip():
+            if para_dollar_count % 2 == 1:
+                diags.append({"file": rel_path, "line": para_dollar_line or lno, "code": "unclosed_math_delimiter", "severity": "error",
+                              "root_cause": "Unclosed inline math delimiter '$' before paragraph break",
+                              "suggested_fix": "Close missing '$' or escape literal dollar as '\\$'"})
+            para_dollar_count = 0
+            para_dollar_line = None
+            continue
+
+        # Count single inline $ (excluding \$ and $$)
+        no_esc_d = re.sub(r"\\\$", "", code)
+        no_disp_d = no_esc_d.replace("$$", "")
+        d_cnt = no_disp_d.count("$")
+        if d_cnt > 0 and para_dollar_line is None:
+            para_dollar_line = lno
+        para_dollar_count += d_cnt
+
+        left_count += len(re.findall(r"\\left(?![a-zA-Z])", code))
+        right_count += len(re.findall(r"\\right(?![a-zA-Z])", code))
 
         op, cl = count_unescaped_braces(code)
         brace_depth += op - cl
@@ -116,9 +148,43 @@ def check_env_and_braces(lines: list[dict], rel_path: str) -> list[dict]:
             tab_row_start = None
 
         for bm in BEGIN_RE.finditer(code):
-            env_stack.append((bm.group(1), lno))
+            en = bm.group(1)
+            env_stack.append((en, lno))
+            if en in ("figure", "figure*", "table", "table*"):
+                float_caption_stack.append([en, False, []])
+
+        # Check \caption vs \label order inside figure/table floats
+        if float_caption_stack:
+            cap_pos = code.find("\\caption")
+            lbl_m = re.search(r"\\label\{([^}]+)\}", code)
+            if cap_pos != -1 and (not lbl_m or cap_pos < lbl_m.start()):
+                for p_line, p_lbl in float_caption_stack[-1][2]:
+                    diags.append({"file": rel_path, "line": p_line, "caption_line": lno, "code": "label_before_caption", "severity": "error",
+                                  "label": p_lbl,
+                                  "root_cause": f"\\label{{{p_lbl}}} (line {p_line}) placed before \\caption (line {lno}) in {float_caption_stack[-1][0]}; \\ref binds to section instead of float",
+                                  "suggested_fix": "Move \\label after \\caption"})
+                float_caption_stack[-1][2].clear()
+                float_caption_stack[-1][1] = True
+            elif lbl_m and not float_caption_stack[-1][1] and not tab_col_stack:
+                if cap_pos != -1 and lbl_m.start() < cap_pos:
+                    diags.append({"file": rel_path, "line": lno, "caption_line": lno, "code": "label_before_caption", "severity": "error",
+                                  "label": lbl_m.group(1),
+                                  "root_cause": f"\\label{{{lbl_m.group(1)}}} placed before \\caption on line {lno}",
+                                  "suggested_fix": "Move \\label after \\caption"})
+                    float_caption_stack[-1][1] = True
+                else:
+                    float_caption_stack[-1][2].append((lno, lbl_m.group(1)))
+
         for em in END_RE.finditer(code):
             ename = em.group(1)
+            if ename in ("figure", "figure*", "table", "table*") and float_caption_stack:
+                fl_env, fl_seen, fl_pend = float_caption_stack.pop()
+                if not fl_seen and fl_pend:
+                    for p_line, p_lbl in fl_pend:
+                        diags.append({"file": rel_path, "line": p_line, "code": "label_without_caption", "severity": "warning",
+                                      "label": p_lbl,
+                                      "root_cause": f"\\label{{{p_lbl}}} in {fl_env} without \\caption; \\ref may not bind to float number",
+                                      "suggested_fix": "Add \\caption before \\label if float numbering is intended"})
             if ename in ("tabular", "tabular*") and tab_col_stack:
                 if tab_row_buf:
                     joined = " ".join(tab_row_buf)
@@ -163,6 +229,14 @@ def check_env_and_braces(lines: list[dict], rel_path: str) -> list[dict]:
         diags.append({"file": rel_path, "line": lines[-1]["line"] if lines else 1, "code": "unbalanced_braces", "severity": "error",
                       "root_cause": f"{brace_depth} unclosed '{{' brace(s) at end of file",
                       "suggested_fix": "Close missing '}' brace(s)"})
+    if para_dollar_count % 2 == 1:
+        diags.append({"file": rel_path, "line": para_dollar_line or (lines[-1]["line"] if lines else 1), "code": "unclosed_math_delimiter", "severity": "error",
+                      "root_cause": "Unclosed inline math delimiter '$' at end of file",
+                      "suggested_fix": "Close missing '$' or escape literal dollar as '\\$'"})
+    if left_count != right_count:
+        diags.append({"file": rel_path, "line": lines[-1]["line"] if lines else 1, "code": "unbalanced_left_right", "severity": "error",
+                      "root_cause": f"Unbalanced \\left ({left_count}) vs \\right ({right_count}) delimiters",
+                      "suggested_fix": "Pair every \\left with a matching \\right (or \\right.)"})
     return diags
 
 
@@ -209,6 +283,90 @@ def cmd_diagnose(inv_path: str, out_path: str) -> int:
             diags.append({"file": rel, "line": lno, "code": "package_conflict", "severity": c.get("severity", "error"),
                           "packages": [c["a"], c["b"]], "drop_pkg": drop, "root_cause": c["reason"],
                           "suggested_fix": f"Remove conflicting package '{drop}'"})
+
+    # Template-specific forbidden packages (e.g. geometry/titlesec inside IEEEtran/acmart/llncs/beamer)
+    if doc_cls:
+        t_forb = (rules.get("template_forbidden_packages") or {}).get(doc_cls["name"].lower())
+        if t_forb:
+            for fp_pkg in t_forb.get("packages", []):
+                if fp_pkg in all_pkgs:
+                    rel, lno = all_pkgs[fp_pkg][0]
+                    diags.append({"file": rel, "line": lno, "code": "template_package_conflict", "severity": "error",
+                                  "package": fp_pkg, "documentclass": doc_cls["name"],
+                                  "root_cause": f"'{fp_pkg}' conflicts with class '{doc_cls['name']}': {t_forb['reason']}",
+                                  "suggested_fix": f"Remove \\usepackage{{{fp_pkg}}} when using {doc_cls['name']}"})
+
+    # BibTeX internal syntax/integrity issues (duplicate keys, unescaped '&')
+    for bi in inv.get("bib_issues") or []:
+        diags.append({
+            "file": bi["file"],
+            "line": bi["line"],
+            "code": bi["code"],
+            "severity": "error",
+            "root_cause": bi["root_cause"],
+            "suggested_fix": "Escape '&' as '\\&' in BibTeX field" if bi["code"] == "unescaped_bib_ampersand" else f"Deduplicate BibTeX key '{bi.get('key', '')}'",
+        })
+
+    # Recursive \input cycle check
+    for cyc in inv.get("input_cycles") or []:
+        diags.append({
+            "file": main_file,
+            "line": 1,
+            "code": "recursive_input_cycle",
+            "severity": "error",
+            "root_cause": f"Recursive \\input/\\include cycle detected involving '{cyc.get('target')}'",
+            "suggested_fix": "Break circular \\input dependency",
+        })
+
+    # Advisory typography, table-style, & template metadata diagnostics (warnings)
+    has_title = False
+    has_maketitle = False
+    math_like_envs = {"equation", "equation*", "align", "align*", "gather", "gather*", "multline", "multline*", "eqnarray", "tikzpicture", "tabular", "tabular*"}
+    for f in inv.get("files", []):
+        rel = f["rel_path"]
+        in_math_env = 0
+        for item in f.get("lines", []):
+            lno = item["line"]
+            code = strip_comment(item["text"])
+            if not code.strip():
+                continue
+            for bm in BEGIN_RE.finditer(code):
+                if bm.group(1) in math_like_envs:
+                    in_math_env += 1
+            for em in END_RE.finditer(code):
+                if em.group(1) in math_like_envs and in_math_env > 0:
+                    in_math_env -= 1
+            if "\\title{" in code:
+                has_title = True
+            if "\\maketitle" in code:
+                has_maketitle = True
+            if re.search(r"\\(?:resizebox|scalebox)\b", code):
+                diags.append({"file": rel, "line": lno, "code": "table_scaled_with_resizebox", "severity": "warning",
+                              "root_cause": "\\resizebox/\\scalebox distorts font sizes in tables/floats",
+                              "suggested_fix": "Prefer tabularx, p{...} columns, or \\small instead of geometric scaling"})
+            tm = TABULAR_RE.search(code)
+            if tm and "|" in tm.group(1):
+                diags.append({"file": rel, "line": lno, "code": "non_booktabs_table_rule", "severity": "warning",
+                              "root_cause": "Vertical rules '|' in tabular violate academic three-line (booktabs) style",
+                              "suggested_fix": "Remove '|' from column spec and use \\toprule/\\midrule/\\bottomrule"})
+            elif "\\hline" in code:
+                diags.append({"file": rel, "line": lno, "code": "non_booktabs_table_rule", "severity": "warning",
+                              "root_cause": "\\hline used instead of booktabs three-line rules",
+                              "suggested_fix": "Replace \\hline with \\toprule, \\midrule, and \\bottomrule"})
+            # Bare '_' outside math/commands
+            if in_math_env == 0 and "_" in code and not code.lstrip().startswith("\\"):
+                scrub = re.sub(r"\$[^$]*\$|\\\[.*?\\\]|\\\(.*?\\\)", "", code)
+                scrub = re.sub(r"\\[a-zA-Z*]+(?:\[[^\]]*\])*\{[^{}]*\}", "", scrub)
+                scrub = re.sub(r"\\verb([^a-zA-Z0-9]).*?\1", "", scrub)
+                if re.search(r"(?<!\\)_", scrub):
+                    diags.append({"file": rel, "line": lno, "code": "unescaped_underscore_in_text", "severity": "warning",
+                                  "root_cause": "Unescaped '_' in text mode may trigger 'Missing $ inserted'",
+                                  "suggested_fix": "Escape as '\\_' in prose or wrap math identifier in '$...$'"})
+
+    if has_title and not has_maketitle and doc_cls and doc_cls["name"].lower() not in ("standalone", "minimal", "beamer", "letter"):
+        diags.append({"file": main_file, "line": doc_cls["line"], "code": "missing_maketitle", "severity": "warning",
+                      "root_cause": "\\title{...} defined without \\maketitle; title block will not render",
+                      "suggested_fix": "Insert \\maketitle after \\begin{document} (or after \\begin{abstract}...\\end{abstract} in acmart)"})
 
     # Hyperref load order
     if "hyperref" in all_pkgs:
@@ -397,6 +555,29 @@ def cmd_fix(inv_path: str, diag_path: str, out_dir: str, draft_path: str) -> int
                         upd = f"% [removed duplicate {d.get('package', '')}] " + orig
                         lines[idx] = upd
                         rec_file(d["line"], orig, upd, "duplicate_package_load", d["root_cause"])
+            elif d["code"] == "template_package_load" or d["code"] == "template_package_conflict":
+                idx = d["line"] - 1
+                if 0 <= idx < len(lines):
+                    orig = lines[idx]
+                    if not orig.lstrip().startswith("%"):
+                        upd = f"% [removed template-forbidden {d.get('package', '')}] " + orig
+                        lines[idx] = upd
+                        rec_file(d["line"], orig, upd, "template_package_conflict", d["root_cause"])
+            elif d["code"] == "label_before_caption":
+                idx = d["line"] - 1
+                lbl_k = d.get("label", "")
+                cap_idx = (d["caption_line"] - 1) if d.get("caption_line") else next((j for j in range(idx + 1, min(idx + 25, len(lines))) if "\\caption" in strip_comment(lines[j])), None)
+                if cap_idx is not None and cap_idx != idx and lbl_k and f"\\label{{{lbl_k}}}" in lines[idx]:
+                    orig_lbl = lines[idx]
+                    upd_lbl = orig_lbl.replace(f"\\label{{{lbl_k}}}", f"% [moved after caption] \\label{{{lbl_k}}}", 1)
+                    lines[idx] = upd_lbl
+                    rec_file(d["line"], orig_lbl, upd_lbl, "label_before_caption", d["root_cause"])
+                    orig_cap = lines[cap_idx]
+                    upd_cap = orig_cap + f"\\label{{{lbl_k}}}"
+                    lines[cap_idx] = upd_cap
+                    rec_file(cap_idx + 1, orig_cap, upd_cap, "label_before_caption", f"Placed \\label{{{lbl_k}}} after \\caption")
+                else:
+                    unresolved.append(d)
             elif d["code"] == "table_column_mismatch" and d.get("actual_cells") and d.get("declared_cols"):
                 for i in range(min(d["line"] - 1, len(lines) - 1), -1, -1):
                     tm = TABULAR_RE.search(lines[i])
@@ -434,7 +615,7 @@ def cmd_fix(inv_path: str, diag_path: str, out_dir: str, draft_path: str) -> int
                     lines[idx] = upd
                     rec_file(d["line"], orig, upd, "missing_bibliographystyle",
                              "Inserted \\bibliographystyle{plain} before \\bibliography{...}")
-            elif d["code"] in ("unbalanced_braces", "unresolved_ref_key", "unresolved_cite_key", "missing_asset_or_cls", "duplicate_label", "table_columns_unverifiable"):
+            elif d["code"] in ("unbalanced_braces", "unclosed_math_delimiter", "unbalanced_left_right", "recursive_input_cycle", "unresolved_ref_key", "unresolved_cite_key", "missing_asset_or_cls", "duplicate_label", "table_columns_unverifiable"):
                 unresolved.append(d)
 
         # 2. Add missing required packages & reorder hyperref in main file preamble (preserving 1-based line indices!)
@@ -495,6 +676,12 @@ def cmd_fix(inv_path: str, diag_path: str, out_dir: str, draft_path: str) -> int
         os.makedirs(os.path.dirname(os.path.abspath(out_fp)), exist_ok=True)
         open(out_fp, "w", encoding="utf-8").write("\n".join(lines) + "\n")
 
+    # Also handle BibTeX diagnostics (auto-escape unescaped '&' in copied .bib, flag duplicate_bib_key)
+    bib_diags = [d for d in diag_rep.get("diagnostics", []) if d["code"] in ("unescaped_bib_ampersand", "duplicate_bib_key")]
+    for d in bib_diags:
+        if d["code"] == "duplicate_bib_key":
+            unresolved.append(d)
+
     # Recursively copy .bib / .cls / .sty / .bst / graphic assets preserving relative paths
     base_dir = inv.get("base_dir", "")
     if base_dir and os.path.isdir(base_dir) and os.path.abspath(base_dir) != os.path.abspath(out_dir):
@@ -506,6 +693,20 @@ def cmd_fix(inv_path: str, diag_path: str, out_dir: str, draft_path: str) -> int
                     dst_p = os.path.join(out_dir, rel_a)
                     os.makedirs(os.path.dirname(os.path.abspath(dst_p)), exist_ok=True)
                     shutil.copy2(src_p, dst_p)
+
+    # Auto-escape unescaped '&' in copied .bib files (non-URL/DOI lines)
+    if any(d["code"] == "unescaped_bib_ampersand" for d in bib_diags):
+        for dp, _, fns in os.walk(out_dir):
+            for fn in sorted(fns):
+                if fn.lower().endswith(".bib"):
+                    bp = os.path.join(dp, fn)
+                    b_lines = open(bp, encoding="utf-8", errors="replace").read().splitlines()
+                    new_b = []
+                    for bln in b_lines:
+                        if not re.search(r"^\s*(?:url|doi|howpublished)\s*=", bln, re.I):
+                            bln = re.sub(r"(?<!\\)&", r"\\&", bln)
+                        new_b.append(bln)
+                    open(bp, "w", encoding="utf-8").write("\n".join(new_b) + "\n")
 
     draft = {
         "schema": "weekly-skill.latex_draft/1",
@@ -580,11 +781,22 @@ def cmd_sync_edits(inv_path: str, fixed_dir: str, draft_path: str, default_reaso
                 "reason": rsn,
             })
 
+    inv_rels = {f["rel_path"] for f in inv.get("files", [])}
+    new_files = []
+    if os.path.isdir(fixed_dir):
+        for dp, _, fns in os.walk(fixed_dir):
+            for fn in sorted(fns):
+                if fn.lower().endswith(".tex"):
+                    rel_n = os.path.relpath(os.path.join(dp, fn), fixed_dir).replace("\\", "/")
+                    if rel_n not in inv_rels:
+                        new_files.append(rel_n)
+
     draft = {
         "schema": "weekly-skill.latex_draft/1",
         "main_file": inv.get("main_file"),
         "fixed_dir": os.path.abspath(fixed_dir),
         "tex_edits": edits,
+        "new_files": new_files,
         "unresolved_issues": prev_unresolved,
     }
     os.makedirs(os.path.dirname(os.path.abspath(draft_path)), exist_ok=True)
@@ -629,35 +841,57 @@ def cmd_compile(tex_path: str, engine: str, out_dir: str, report_path: str) -> i
         return 0
 
     work_dir = os.path.dirname(os.path.abspath(tex_path))
+    abs_out = os.path.abspath(out_dir)
     tex_bn = os.path.basename(tex_path)
     stem = os.path.splitext(tex_bn)[0]
+    # Stage project files into abs_out and run with cwd=abs_out so TeX Live openout_any=p never blocks bibtex/biber
+    if os.path.abspath(work_dir) != abs_out:
+        for dp, _, fns in os.walk(work_dir):
+            for fn in sorted(fns):
+                sp = os.path.join(dp, fn)
+                rel_s = os.path.relpath(sp, work_dir)
+                dp_dst = os.path.join(abs_out, rel_s)
+                os.makedirs(os.path.dirname(dp_dst), exist_ok=True)
+                if os.path.abspath(sp) != os.path.abspath(dp_dst):
+                    shutil.copy2(sp, dp_dst)
+
     passes = []
     env = dict(os.environ)
-    env["BIBINPUTS"] = work_dir + os.pathsep + env.get("BIBINPUTS", "")
-    env["TEXINPUTS"] = work_dir + os.pathsep + env.get("TEXINPUTS", "")
+    env["BIBINPUTS"] = abs_out + os.pathsep + work_dir + os.pathsep + env.get("BIBINPUTS", "")
+    env["TEXINPUTS"] = abs_out + os.pathsep + work_dir + os.pathsep + env.get("TEXINPUTS", "")
+
+    timed_out = False
 
     def run_pass(cmd: list[str]) -> int:
-        p = subprocess.run(cmd, cwd=work_dir, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
-        passes.append({"cmd": " ".join(cmd), "returncode": p.returncode})
-        return p.returncode
+        nonlocal timed_out
+        try:
+            p = subprocess.run(cmd, cwd=abs_out, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90)
+            passes.append({"cmd": " ".join(cmd), "cwd": abs_out, "returncode": p.returncode})
+            return p.returncode
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            passes.append({"cmd": " ".join(cmd), "cwd": abs_out, "returncode": 124, "timed_out": True})
+            return 124
 
-    rc = run_pass([chosen, "-interaction=nonstopmode", "-halt-on-error", "-output-directory", out_dir, tex_bn])
-    bcf_p = os.path.join(out_dir, stem + ".bcf")
-    aux_p = os.path.join(out_dir, stem + ".aux")
-    if rc == 0 and os.path.exists(bcf_p) and "biber" in tools:
-        run_pass(["biber", "--input-directory", work_dir, "--output-directory", out_dir, stem])
-        rc = run_pass([chosen, "-interaction=nonstopmode", "-halt-on-error", "-output-directory", out_dir, tex_bn])
+    # Use -file-line-error -interaction=nonstopmode (without -halt-on-error) to collect ALL errors across subfiles
+    chosen_bin = tools[chosen]
+    rc = run_pass([chosen_bin, "-file-line-error", "-interaction=nonstopmode", tex_bn])
+    bcf_p = os.path.join(abs_out, stem + ".bcf")
+    aux_p = os.path.join(abs_out, stem + ".aux")
+    if os.path.exists(bcf_p) and "biber" in tools:
+        run_pass([tools["biber"], stem])
+        rc = run_pass([chosen_bin, "-file-line-error", "-interaction=nonstopmode", tex_bn])
         if rc == 0:
-            rc = run_pass([chosen, "-interaction=nonstopmode", "-halt-on-error", "-output-directory", out_dir, tex_bn])
-    elif rc == 0 and os.path.exists(aux_p):
+            rc = run_pass([chosen_bin, "-file-line-error", "-interaction=nonstopmode", tex_bn])
+    elif os.path.exists(aux_p):
         aux_txt = open(aux_p, encoding="utf-8", errors="replace").read()
         if "\\citation" in aux_txt and "bibtex" in tools:
-            run_pass(["bibtex", os.path.join(out_dir, stem)])
-            rc = run_pass([chosen, "-interaction=nonstopmode", "-halt-on-error", "-output-directory", out_dir, tex_bn])
+            run_pass([tools["bibtex"], stem])
+            rc = run_pass([chosen_bin, "-file-line-error", "-interaction=nonstopmode", tex_bn])
             if rc == 0:
-                rc = run_pass([chosen, "-interaction=nonstopmode", "-halt-on-error", "-output-directory", out_dir, tex_bn])
+                rc = run_pass([chosen_bin, "-file-line-error", "-interaction=nonstopmode", tex_bn])
 
-    pdf_p = os.path.join(out_dir, stem + ".pdf")
+    pdf_p = os.path.join(abs_out, stem + ".pdf")
     pdf_ok = os.path.exists(pdf_p) and rc == 0
     pages = 0
     preview_pngs = []
@@ -668,28 +902,32 @@ def cmd_compile(tex_path: str, engine: str, out_dir: str, report_path: str) -> i
             pages = len(d)
             for p_idx in range(min(pages, 3)):
                 pix = d[p_idx].get_pixmap(dpi=150)
-                png_p = os.path.join(out_dir, f"preview_page{p_idx+1}.png")
+                png_p = os.path.join(abs_out, f"preview_page{p_idx+1}.png")
                 pix.save(png_p)
                 preview_pngs.append(png_p)
             d.close()
         except Exception:
             pass
 
-    log_p = os.path.join(out_dir, stem + ".log")
+    log_p = os.path.join(abs_out, stem + ".log")
     comp_errs, comp_warns = [], []
     if os.path.exists(log_p):
         for ln in open(log_p, encoding="utf-8", errors="replace"):
-            if ln.startswith("!"):
-                comp_errs.append(ln.strip())
-            elif "Warning:" in ln:
-                comp_warns.append(ln.strip())
+            s_ln = ln.strip()
+            if s_ln.startswith("!") or re.match(r"^(\.?/?[^\s:]+\.tex):(\d+):\s*(.+)$", s_ln):
+                comp_errs.append(s_ln)
+            elif "Warning:" in s_ln:
+                comp_warns.append(s_ln)
+
+    if timed_out:
+        comp_errs.insert(0, "Compilation pass timed out after 90s (possible infinite macro loop or recursive \\input)")
 
     rec = {
         "schema": "weekly-skill.latex_compile/1",
         "compiler_available": True,
         "available_tools": tools,
         "engine_used": chosen,
-        "compile_status": "success" if pdf_ok else "failed",
+        "compile_status": "timed_out" if timed_out else ("success" if pdf_ok else "failed"),
         "passes": passes,
         "pdf_generated": pdf_ok,
         "pdf_path": pdf_p if pdf_ok else None,

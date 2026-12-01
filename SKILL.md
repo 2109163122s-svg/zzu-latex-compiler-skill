@@ -3,7 +3,7 @@ name: weekly-skill
 description: Deterministic LaTeX writing, template migration, multi-file project ingestion, root-cause error diagnosis & minimal repair, preamble/package conflict & duplicate load resolution, bibliography wiring, multi-line table/math/cross-ref validation, line-offset diff syncing, CJK/multi-pass compilation with PDF/PNG previews, and 7-dimension verification skill. Use whenever a task involves writing, migrating, fixing, refactoring, validating, or compiling LaTeX manuscripts.
 ---
 
-# 写作13｜LaTeX 写作与编译（`1.3.0`）：结构诊断、模板迁入、最小修复与可复现构建
+# 写作13｜LaTeX 写作与编译（`1.5.0`）：结构诊断、模板迁入、最小修复与可复现构建
 
 本 Skill 面向科研 LaTeX 工程修复、模板适配与从科研材料（Markdown / `.txt` / `.json` / `.csv` / PDF）起草编译任务，围绕四大交付准则构建确定性闭环：
 1. **编译得通（`latex_engine.py diagnose / compile`）**：不卡在 `.log` 第一条级联报错，按导言区→环境→公式→跨行表格→交叉引用→文献库全量定位根因；自动识别中英双语（`xelatex`）与 `bibtex`/`biber` 执行多轮收敛并渲染 PDF/PNG 页面预览；无 TeX 发行版时诚实降级为 `static_ast_only`。
@@ -53,7 +53,7 @@ SKILL_DIR="/skills/weekly-skill"
 python3 "$SKILL_DIR/scripts/latex_engine.py" diagnose --inventory /app/work/parsed/tex_inventory.json --out /app/work/diagnostics.json
 python3 "$SKILL_DIR/scripts/latex_engine.py" fix --inventory /app/work/parsed/tex_inventory.json --diagnostics /app/work/diagnostics.json --out-dir /app/work/fixed --draft /app/work/latex_draft.json
 ```
-- 自动修复 `package_conflict`、`duplicate_package_load`、`package_order_violation`（`hyperref` 置后）、`missing_required_package`、`unbalanced_environment`、`unresolved_bibliography` 与 `missing_bibliographystyle`。
+- 自动修复 `package_conflict`、`template_package_conflict`（如 `IEEEtran`/`acmart` 中误留 `geometry`/`titlesec`）、`duplicate_package_load`、`package_order_violation`（`hyperref` 置后）、`missing_required_package`、`unbalanced_environment`、`label_before_caption`（浮动体 `\label` 移至 `\caption` 后）、`unresolved_bibliography`、`missing_bibliographystyle` 及 `.bib` 未转义 `&`（`unescaped_bib_ampersand`）。
 
 ### Step 4：按 `task.md` 完成内容/公式/三线表/模板编辑并同步行级差异（预算 ≤ 15 次请求）
 - 对照 `/input/task.md` 与原科研材料，在 `/app/work/fixed/` 下完成题目要求的全部具体写作或改稿动作（如模板必填项 `\title`/`\author`/摘要、多行对齐公式与 `\label`/`\eqref`、`booktabs` 三线表列宽与数值核对、双语段落等），**严禁新增材料外事实或编造数值/引用**。
@@ -69,7 +69,7 @@ SKILL_DIR="/skills/weekly-skill"
 python3 "$SKILL_DIR/scripts/latex_engine.py" compile --tex /app/work/fixed/main.tex --engine auto --out-dir /app/work/build --report /app/work/compile_report.json
 python3 "$SKILL_DIR/scripts/verify_latex.py" /app/work/parsed/tex_inventory.json /app/work/latex_draft.json --compile-report /app/work/compile_report.json --out /app/work/qa_report.json --strict
 ```
-- 若 `compile_status == "failed"` 或 `verify_latex.py` 返回 `rc=1`（如 `original_mismatch`、`empty_fixed_sources`、`table_column_mismatch`、`unresolved_ref_key`、`unresolved_cite_key`、`compile_failed`），定位报错行修改 `/app/work/fixed/`，重跑 `sync-edits → compile → verify_latex` 直至 `all_passed: true`。
+- 若 `compile_status == "failed"` 或 `verify_latex.py` 返回 `rc=1`（如 `original_mismatch`、`empty_fixed_sources`、`unclosed_math_delimiter`、`unbalanced_left_right`、`template_package_conflict`、`label_before_caption`、`table_column_mismatch`、`unresolved_ref_key`、`unresolved_cite_key`、`duplicate_bib_key`、`unescaped_bib_ampersand`、`compile_failed`），定位报错行修改 `/app/work/fixed/`，重跑 `sync-edits → compile → verify_latex` 直至 `all_passed: true`。
 
 ### Step 6：导出全契约 `result.json`、可编辑源码、预览图与复现报告并终检（预算 ≤ 4 次请求）
 ```bash

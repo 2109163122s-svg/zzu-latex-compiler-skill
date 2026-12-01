@@ -32,6 +32,24 @@
       "reason": "Obsolete subfigure conflicts with subcaption."
     }
   ],
+  "template_forbidden_packages": {
+    "ieeetran": {
+      "packages": ["geometry", "titlesec", "subfig", "subfigure"],
+      "reason": "IEEEtran strictly controls page margins, section headings, and caption hooks; overriding them violates IEEE template compliance."
+    },
+    "acmart": {
+      "packages": ["geometry", "titlesec", "times", "mathptmx", "epsfig", "subfig"],
+      "reason": "acmart enforces ACM Libertine typography and layout margins; forbidden packages cause Option clash or desk-reject layout drift."
+    },
+    "llncs": {
+      "packages": ["geometry", "titlesec", "subfig"],
+      "reason": "Springer LNCS class fixes margins and heading spacing; geometry/titlesec break template layout."
+    },
+    "beamer": {
+      "packages": ["geometry", "enumitem", "titlesec"],
+      "reason": "beamer manages slide geometry and list templates internally; enumitem/titlesec break frame itemize environments."
+    }
+  },
   "package_order_rules": [
     {
       "pkg": "hyperref",
