@@ -318,7 +318,56 @@ def main() -> int:
         run([PY, "-B", os.path.join(SCRIPTS, "latex_engine.py"), "fix", "--inventory", os.path.join(bs_p, "tex_inventory.json"), "--diagnostics", bs_d, "--out-dir", os.path.join(td, "bs_f"), "--draft", bs_dr])
         run([PY, "-B", os.path.join(SCRIPTS, "verify_latex.py"), os.path.join(bs_p, "tex_inventory.json"), bs_dr, "--strict"])
 
-    print("ALL 40 LATEX-COMPILER REGRESSION & ADVERSARIAL SUITES PASSED!")
+        # 41. environment/resources.yaml schema & relative paths exist from environment/
+        env_dir = os.path.join(os.path.dirname(SCRIPTS), "environment")
+        res_yaml = open(os.path.join(env_dir, "resources.yaml"), encoding="utf-8").read()
+        assert "entrypoint: ../SKILL.md" in res_yaml and os.path.exists(os.path.join(env_dir, "../SKILL.md"))
+        for rel_p in ("../references/latex_rules.json", "../scripts/ingest_latex.py", "../scripts/latex_engine.py", "../scripts/verify_latex.py", "../scripts/make_result.py"):
+            assert rel_p in res_yaml and os.path.exists(os.path.join(env_dir, rel_p)), rel_p
+
+        # 42. author_from_materials mode (no .tex in input, bilingual .md + .bib -> ctex starter main.tex)
+        mat_in = os.path.join(td, "mat_in")
+        os.makedirs(mat_in, exist_ok=True)
+        mat_md = os.path.join(mat_in, "notes.md")
+        open(mat_md, "w", encoding="utf-8").write("# 实验结果\nTransformer 模型在测试集上达到 94.2% 准确率。\n")
+        open(os.path.join(mat_in, "refs.bib"), "w", encoding="utf-8").write("@article{vaswani2017, author={Vaswani}, title={Attention}, year={2017}}\n")
+        mat_case = os.path.join(mat_in, "case.json")
+        json.dump({"case_id": "author-01", "output_contract": {"case_id": {"type": "string"}, "fixed_tex": {"type": "string"}, "sources": {"type": "object"}}}, open(mat_case, "w", encoding="utf-8"))
+        mb = json.loads(run([PY, "-B", os.path.join(SCRIPTS, "ingest_latex.py"), "inspect", "--input-dir", mat_in]))
+        assert mb["mode"] == "author_from_materials" and len(mb["source_material_files"]) == 1
+        mp_out = os.path.join(td, "mat_parsed")
+        run([PY, "-B", os.path.join(SCRIPTS, "ingest_latex.py"), "parse", "--input-dir", mat_in, "--materials", mat_md, "--out", mp_out])
+        mp_inv = json.load(open(os.path.join(mp_out, "tex_inventory.json"), encoding="utf-8"))
+        assert mp_inv["authoring_mode"] is True and len(mp_inv["source_materials"]) == 1
+
+        # 43. sync-edits diffs custom authoring edits cleanly and passes verify_latex --strict
+        auth_fixed = os.path.join(td, "auth_fixed")
+        os.makedirs(auth_fixed, exist_ok=True)
+        open(os.path.join(auth_fixed, "refs.bib"), "w", encoding="utf-8").write(open(os.path.join(mat_in, "refs.bib"), encoding="utf-8").read())
+        open(os.path.join(auth_fixed, "main.tex"), "w", encoding="utf-8").write(
+            "\\documentclass{article}\n\\usepackage[UTF8]{ctex}\n\\usepackage{amsmath,amssymb}\n\\usepackage{booktabs}\n\\usepackage{hyperref}\n"
+            "\\begin{document}\n\\section{实验结果}\\label{sec:res}\n如式~\\eqref{eq:acc} 与文献 \\cite{vaswani2017} 所示，准确率为 94.2\\%。\n"
+            "\\begin{equation}\\label{eq:acc}\n\\mathrm{Acc} = 0.942\n\\end{equation}\n\\input{sub_extra}\n"
+            "\\bibliographystyle{plain}\n\\bibliography{refs}\n\\end{document}\n"
+        )
+        # 44. Newly authored subfile in fixed_dir is also discovered & checked by verify_latex
+        open(os.path.join(auth_fixed, "sub_extra.tex"), "w", encoding="utf-8").write("\\subsection{补充实验}\n见第~\\ref{sec:res} 节。\n")
+        auth_dr = os.path.join(td, "auth_draft.json")
+        sync_out = json.loads(run([PY, "-B", os.path.join(SCRIPTS, "latex_engine.py"), "sync-edits", "--inventory", os.path.join(mp_out, "tex_inventory.json"), "--fixed-dir", auth_fixed, "--draft", auth_dr]))
+        assert sync_out["synced_edits"] >= 1
+        auth_qa_p = os.path.join(td, "auth_qa.json")
+        auth_qa = json.loads(run([PY, "-B", os.path.join(SCRIPTS, "verify_latex.py"), os.path.join(mp_out, "tex_inventory.json"), auth_dr, "--out", auth_qa_p, "--strict"]))
+        assert auth_qa["all_passed"] is True and auth_qa["metrics"]["files_checked"] == 2
+
+        # 45. finalize surfaces top-level main.tex, fact_and_source_mapping, and xelatex in build_report.md
+        auth_res_p = os.path.join(td, "auth_out", "result.json")
+        run([PY, "-B", os.path.join(SCRIPTS, "make_result.py"), "finalize", "--case", mat_case, "--inventory", os.path.join(mp_out, "tex_inventory.json"), "--draft", auth_dr, "--qa", auth_qa_p, "--out", auth_res_p])
+        assert os.path.exists(os.path.join(td, "auth_out", "main.tex"))
+        auth_res = json.load(open(auth_res_p, encoding="utf-8"))
+        assert auth_res["fact_and_source_mapping"]["bibliography_entries_grounded"] == 1
+        assert "xelatex" in open(os.path.join(td, "auth_out", "build_report.md"), encoding="utf-8").read()
+
+    print("ALL 45 LATEX-COMPILER REGRESSION & ADVERSARIAL SUITES PASSED!")
     return 0
 
 

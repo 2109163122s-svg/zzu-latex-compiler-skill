@@ -4,11 +4,12 @@
 1. **多文件源码与日志解析（`ingest_latex.py`）**：
    - 自动识别主 `.tex`（含 `\documentclass`）并递归解析 `\input{}` / `\include{}` 子文件、`.bib` 文献库、`.cls`/`.sty` 与 `.log` 编译日志；
    - 保留每个文件精确的 `file` + `line` 行号基线，对不存在路径返回 `rc=2`，对空文件或不支持的二进制格式返回 `rc=4`。
-2. **根因诊断与最小安全修复（`latex_engine.py diagnose / fix`）**：
-   - 结合静态 AST 规则（`references/latex_rules.json`）与 `.log` 报错定位根因，执行最小侵入修复并写入带逐行 `original` / `updated` / `reason` 的 `tex_edits[]`；
+2. **根因诊断、最小修复与差分同步（`latex_engine.py diagnose / fix / sync-edits`）**：
+   - 结合静态 AST 规则（`references/latex_rules.json`）与 `.log` 报错定位根因，执行最小侵入修复并写入带逐行 `original` / `original_span` / `fixed_span` / `reason` 的 `tex_edits[]`；
+   - 支持从 `.md`/`.txt`/`.csv`/PDF 科研材料初始化标准 `.tex` 骨架（`author_from_materials` 模式），并在完成定制化公式、三线表、双语或模板改写后通过 `sync-edits` 基于 `difflib` 自动对齐原稿基线；
    - 缺失的 `.cls` 模板、外部图片或 `.bib` 条目绝不凭空伪造，统一写入 `unresolved_issues[]`。
-3. **环境感知多轮编译（`latex_engine.py compile`）**：
-   - 探测真实可用引擎（`pdflatex` / `xelatex` / `lualatex` + `bibtex` / `biber`）；可用时执行完整多轮构建并记录 PDF 页数与日志；不可用时诚实标记 `compiler_available: false` 与 `verification_scope: "static_ast_only"`。
+3. **环境感知多轮编译与预览（`latex_engine.py compile`）**：
+   - 探测真实可用引擎（含中文/双语自动优选 `xelatex`，含 `biblatex` 自动调用 `biber`）；编译成功时自动渲染 PDF 页面 PNG 预览；不可用时诚实标记 `compiler_available: false` 与 `verification_scope: "static_ast_only"`。
 
 ## 2. 7 维确定性门禁（`verify_latex.py`）
 | 维度 | 核验内容 | 对应错误/告警码 |

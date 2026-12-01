@@ -59,10 +59,20 @@ def verify(inv: dict, draft: dict, compile_rec: dict | None = None, strict: bool
     fixed_dir = draft.get("fixed_dir") or ""
     fixed_parsed = []
     if fixed_dir and os.path.isdir(fixed_dir):
+        seen_rel = set()
         for f in inv.get("files", []):
             fp = os.path.join(fixed_dir, f["rel_path"])
             if os.path.exists(fp):
                 fixed_parsed.append(ingest_latex.parse_tex_file(fp, fixed_dir))
+                seen_rel.add(f["rel_path"])
+        for dp, _, fns in os.walk(fixed_dir):
+            for fn in sorted(fns):
+                if fn.lower().endswith(".tex"):
+                    fp = os.path.join(dp, fn)
+                    rel = os.path.relpath(fp, fixed_dir).replace("\\", "/")
+                    if rel not in seen_rel:
+                        fixed_parsed.append(ingest_latex.parse_tex_file(fp, fixed_dir))
+                        seen_rel.add(rel)
         if not fixed_parsed:
             errors.append({"code": "empty_fixed_sources", "detail": f"No .tex files found in fixed_dir: {fixed_dir}"})
     elif isinstance(draft.get("fixed_files"), list):

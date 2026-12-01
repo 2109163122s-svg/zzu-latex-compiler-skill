@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import sys
 
@@ -123,7 +124,7 @@ def cmd_finalize(case_path: str, inv_path: str | None, diag_path: str | None, dr
         {"name": "compilation_status_recorded", "status": "pass" if comp_ok else ("warn" if comp is not None else ("skipped" if blocked_status else "fail"))},
     ]
 
-    # Copy fixed .tex/.bib files into out_dir/fixed_sources
+    # Copy fixed .tex/.bib/.cls/figure files into out_dir/fixed_sources and surface main.tex + PDF/PNG previews in out_dir
     fixed_dir = draft.get("fixed_dir") or ""
     exported_files = []
     if fixed_dir and os.path.isdir(fixed_dir):
@@ -131,12 +132,13 @@ def cmd_finalize(case_path: str, inv_path: str | None, diag_path: str | None, dr
         os.makedirs(dest_src, exist_ok=True)
         for dp, _, fns in os.walk(fixed_dir):
             for fn in sorted(fns):
-                if fn.lower().endswith((".tex", ".bib", ".cls", ".sty", ".bst", ".pdf")):
+                if fn.lower().endswith((".tex", ".bib", ".cls", ".sty", ".bst", ".pdf", ".png", ".jpg", ".jpeg", ".eps")):
                     src_p = os.path.join(dp, fn)
                     rel = os.path.relpath(src_p, fixed_dir)
                     dst_p = os.path.join(dest_src, rel)
                     os.makedirs(os.path.dirname(os.path.abspath(dst_p)), exist_ok=True)
-                    shutil.copy2(src_p, dst_p)
+                    if os.path.abspath(src_p) != os.path.abspath(dst_p):
+                        shutil.copy2(src_p, dst_p)
                     exported_files.append(rel.replace("\\", "/"))
 
     main_fixed_txt = ""
@@ -144,6 +146,29 @@ def cmd_finalize(case_path: str, inv_path: str | None, diag_path: str | None, dr
     main_fp = os.path.join(fixed_dir, main_fn) if fixed_dir else ""
     if main_fp and os.path.exists(main_fp):
         main_fixed_txt = open(main_fp, encoding="utf-8", errors="replace").read()
+        top_tex = os.path.join(out_dir, main_fn)
+        if os.path.abspath(main_fp) != os.path.abspath(top_tex):
+            shutil.copy2(main_fp, top_tex)
+
+    rendered_previews = []
+    if comp and comp.get("pdf_path") and os.path.exists(comp["pdf_path"]):
+        top_pdf = os.path.join(out_dir, os.path.basename(comp["pdf_path"]))
+        if os.path.abspath(comp["pdf_path"]) != os.path.abspath(top_pdf):
+            shutil.copy2(comp["pdf_path"], top_pdf)
+        rendered_previews.append(os.path.basename(top_pdf))
+    for png_p in (comp or {}).get("preview_pngs") or []:
+        if os.path.exists(png_p):
+            top_png = os.path.join(out_dir, os.path.basename(png_p))
+            if os.path.abspath(png_p) != os.path.abspath(top_png):
+                shutil.copy2(png_p, top_png)
+            rendered_previews.append(os.path.basename(top_png))
+
+    fact_mapping = {
+        "input_tex_baselines": [{"file": f.get("rel_path"), "sha256_16": f.get("sha256_16"), "lines": f.get("line_count")} for f in inv.get("files", [])],
+        "source_materials": inv.get("source_materials") or [],
+        "bibliography_entries_grounded": len(inv.get("bib_entries") or []),
+        "rendered_previews": rendered_previews,
+    }
 
     unresolved = list(draft.get("unresolved_issues") or [])
     if comp and not comp.get("compiler_available"):
@@ -160,6 +185,8 @@ def cmd_finalize(case_path: str, inv_path: str | None, diag_path: str | None, dr
         "compile_record": comp or {"compiler_available": False, "compile_status": "not_run"},
         "fixed_tex": main_fixed_txt,
         "exported_files": exported_files,
+        "rendered_previews": rendered_previews,
+        "fact_and_source_mapping": fact_mapping,
         "tex_edits": draft.get("tex_edits") or [],
         "diagnostics": diag.get("diagnostics") or [],
         "unresolved_issues": unresolved,
@@ -175,6 +202,8 @@ def cmd_finalize(case_path: str, inv_path: str | None, diag_path: str | None, dr
         "latex_source": main_fixed_txt,
         "tex_edits": res["tex_edits"],
         "change_log": res["tex_edits"],
+        "sources": fact_mapping,
+        "fact_mapping": fact_mapping,
         "diagnostics": res["diagnostics"],
         "unresolved": unresolved,
         "notes": answers.get("notes") or res["status_reason"],
@@ -193,10 +222,12 @@ def cmd_finalize(case_path: str, inv_path: str | None, diag_path: str | None, dr
 
     stem = os.path.splitext(main_fn)[0]
     has_bib = any(fn.lower().endswith(".bib") for fn in exported_files)
+    eng = (comp or {}).get("engine_used") or ("xelatex" if re.search(r"[\u4e00-\u9fff]|ctex|xeCJK|fontspec", main_fixed_txt) else "pdflatex")
+    bib_tool = "biber" if "\\addbibresource" in main_fixed_txt else "bibtex"
     if has_bib:
-        repro_cmds = f"pdflatex -interaction=nonstopmode -halt-on-error {main_fn}\nbibtex {stem}\npdflatex -interaction=nonstopmode -halt-on-error {main_fn}\npdflatex -interaction=nonstopmode -halt-on-error {main_fn}"
+        repro_cmds = f"{eng} -interaction=nonstopmode -halt-on-error {main_fn}\n{bib_tool} {stem}\n{eng} -interaction=nonstopmode -halt-on-error {main_fn}\n{eng} -interaction=nonstopmode -halt-on-error {main_fn}"
     else:
-        repro_cmds = f"pdflatex -interaction=nonstopmode -halt-on-error {main_fn}\npdflatex -interaction=nonstopmode -halt-on-error {main_fn}"
+        repro_cmds = f"{eng} -interaction=nonstopmode -halt-on-error {main_fn}\n{eng} -interaction=nonstopmode -halt-on-error {main_fn}"
 
     span_rows = [
         f"- `{e.get('edit_id')}` (`{e.get('file')}`): `original_span={e.get('original_span')}` → `fixed_span={e.get('fixed_span')}` (`{e.get('category')}`)"

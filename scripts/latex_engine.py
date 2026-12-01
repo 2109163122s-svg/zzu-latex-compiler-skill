@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import os
 import re
@@ -528,10 +529,83 @@ def detect_tex_tools() -> dict:
     return found
 
 
+def cmd_sync_edits(inv_path: str, fixed_dir: str, draft_path: str, default_reason: str) -> int:
+    """Recompute line-accurate tex_edits[] by diffing fixed_dir against tex_inventory.json after manual/LLM authoring."""
+    inv = json.load(open(inv_path, encoding="utf-8"))
+    prev_reasons = {}
+    prev_unresolved = []
+    if os.path.exists(draft_path):
+        prev = json.load(open(draft_path, encoding="utf-8"))
+        prev_unresolved = prev.get("unresolved_issues") or []
+        for e in prev.get("tex_edits") or []:
+            prev_reasons[(e.get("file"), e.get("line"))] = (e.get("category", "manual_edit"), e.get("reason", ""))
+
+    edits = []
+    seq = 0
+    for f in inv.get("files", []):
+        rel = f["rel_path"]
+        fp = os.path.join(fixed_dir, rel)
+        if not os.path.exists(fp):
+            continue
+        orig_lines = [x["text"] for x in f.get("lines", [])]
+        new_lines = open(fp, encoding="utf-8", errors="replace").read().splitlines()
+        sm = difflib.SequenceMatcher(a=orig_lines, b=new_lines, autojunk=False)
+        for tag, i1, i2, j1, j2 in sm.get_opcodes():
+            if tag == "equal":
+                continue
+            anchor_idx = min(i1, len(orig_lines) - 1) if orig_lines else 0
+            lno = anchor_idx + 1
+            orig_first = orig_lines[anchor_idx] if orig_lines else ""
+            if tag == "insert":
+                ins_block = "\n".join(new_lines[j1:j2])
+                upd_str = (ins_block + "\n" + orig_first) if i1 < len(orig_lines) else (orig_first + "\n" + ins_block)
+            elif tag == "delete":
+                upd_str = f"% [removed lines {i1+1}..{i2}]"
+            else:
+                upd_str = "\n".join(new_lines[j1:j2]) or f"% [cleared line {lno}]"
+            cat, rsn = prev_reasons.get((rel, lno), ("task_authoring_or_fix", default_reason))
+            if not rsn or len(rsn.strip()) < 4:
+                rsn = default_reason
+            seq += 1
+            edits.append({
+                "edit_id": f"E{seq:03d}",
+                "file": rel,
+                "line": lno,
+                "original_span": [lno, max(lno, i2)],
+                "fixed_span": [j1 + 1, max(j1 + 1, j2)],
+                "lines_added": (j2 - j1) - (i2 - i1),
+                "original": orig_first,
+                "updated": upd_str,
+                "category": cat,
+                "reason": rsn,
+            })
+
+    draft = {
+        "schema": "weekly-skill.latex_draft/1",
+        "main_file": inv.get("main_file"),
+        "fixed_dir": os.path.abspath(fixed_dir),
+        "tex_edits": edits,
+        "unresolved_issues": prev_unresolved,
+    }
+    os.makedirs(os.path.dirname(os.path.abspath(draft_path)), exist_ok=True)
+    json.dump(draft, open(draft_path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+    print(json.dumps({"draft": os.path.abspath(draft_path), "synced_edits": len(edits)}, ensure_ascii=False, indent=2))
+    return 0
+
+
 def cmd_compile(tex_path: str, engine: str, out_dir: str, report_path: str) -> int:
     os.makedirs(out_dir, exist_ok=True)
     tools = detect_tex_tools()
-    chosen = engine if engine != "auto" else next((e for e in TEX_ENGINES if e in tools), None)
+    tex_raw = open(tex_path, encoding="utf-8", errors="replace").read() if os.path.exists(tex_path) else ""
+    needs_unicode_tex = bool(re.search(r"[\u4e00-\u9fff]|\\usepackage(?:\[[^\]]*\])?\{(?:ctex|xeCJK|fontspec)\}|\\documentclass(?:\[[^\]]*\])?\{ctex", tex_raw))
+    if engine != "auto":
+        chosen = engine
+    elif needs_unicode_tex and "xelatex" in tools:
+        chosen = "xelatex"
+    elif needs_unicode_tex and "lualatex" in tools:
+        chosen = "lualatex"
+    else:
+        chosen = next((e for e in TEX_ENGINES if e in tools), None)
 
     if not chosen or chosen not in tools:
         rec = {
@@ -544,6 +618,7 @@ def cmd_compile(tex_path: str, engine: str, out_dir: str, report_path: str) -> i
             "pdf_generated": False,
             "pdf_path": None,
             "pdf_pages": 0,
+            "preview_pngs": [],
             "compile_errors": [],
             "compile_warnings": [],
             "note": "No TeX distribution binary (pdflatex/xelatex/lualatex) found in PATH; static AST verification only.",
@@ -557,16 +632,24 @@ def cmd_compile(tex_path: str, engine: str, out_dir: str, report_path: str) -> i
     tex_bn = os.path.basename(tex_path)
     stem = os.path.splitext(tex_bn)[0]
     passes = []
+    env = dict(os.environ)
+    env["BIBINPUTS"] = work_dir + os.pathsep + env.get("BIBINPUTS", "")
+    env["TEXINPUTS"] = work_dir + os.pathsep + env.get("TEXINPUTS", "")
 
     def run_pass(cmd: list[str]) -> int:
-        p = subprocess.run(cmd, cwd=work_dir, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        p = subprocess.run(cmd, cwd=work_dir, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
         passes.append({"cmd": " ".join(cmd), "returncode": p.returncode})
         return p.returncode
 
     rc = run_pass([chosen, "-interaction=nonstopmode", "-halt-on-error", "-output-directory", out_dir, tex_bn])
-    # Run bibtex/biber if needed and available
+    bcf_p = os.path.join(out_dir, stem + ".bcf")
     aux_p = os.path.join(out_dir, stem + ".aux")
-    if rc == 0 and os.path.exists(aux_p):
+    if rc == 0 and os.path.exists(bcf_p) and "biber" in tools:
+        run_pass(["biber", "--input-directory", work_dir, "--output-directory", out_dir, stem])
+        rc = run_pass([chosen, "-interaction=nonstopmode", "-halt-on-error", "-output-directory", out_dir, tex_bn])
+        if rc == 0:
+            rc = run_pass([chosen, "-interaction=nonstopmode", "-halt-on-error", "-output-directory", out_dir, tex_bn])
+    elif rc == 0 and os.path.exists(aux_p):
         aux_txt = open(aux_p, encoding="utf-8", errors="replace").read()
         if "\\citation" in aux_txt and "bibtex" in tools:
             run_pass(["bibtex", os.path.join(out_dir, stem)])
@@ -577,14 +660,20 @@ def cmd_compile(tex_path: str, engine: str, out_dir: str, report_path: str) -> i
     pdf_p = os.path.join(out_dir, stem + ".pdf")
     pdf_ok = os.path.exists(pdf_p) and rc == 0
     pages = 0
+    preview_pngs = []
     if pdf_ok:
         try:
             import fitz  # type: ignore
             d = fitz.open(pdf_p)
             pages = len(d)
+            for p_idx in range(min(pages, 3)):
+                pix = d[p_idx].get_pixmap(dpi=150)
+                png_p = os.path.join(out_dir, f"preview_page{p_idx+1}.png")
+                pix.save(png_p)
+                preview_pngs.append(png_p)
             d.close()
         except Exception:
-            pages = 0
+            pass
 
     log_p = os.path.join(out_dir, stem + ".log")
     comp_errs, comp_warns = [], []
@@ -605,6 +694,7 @@ def cmd_compile(tex_path: str, engine: str, out_dir: str, report_path: str) -> i
         "pdf_generated": pdf_ok,
         "pdf_path": pdf_p if pdf_ok else None,
         "pdf_pages": pages,
+        "preview_pngs": preview_pngs,
         "compile_errors": comp_errs[:30],
         "compile_warnings": comp_warns[:30],
     }
@@ -628,6 +718,12 @@ def main(argv=None):
     pf.add_argument("--out-dir", required=True)
     pf.add_argument("--draft", required=True)
 
+    ps = sub.add_parser("sync-edits")
+    ps.add_argument("--inventory", required=True)
+    ps.add_argument("--fixed-dir", required=True)
+    ps.add_argument("--draft", required=True)
+    ps.add_argument("--reason", default="Applied task-requested LaTeX authoring and structural edits")
+
     pc = sub.add_parser("compile")
     pc.add_argument("--tex", required=True)
     pc.add_argument("--engine", default="auto", choices=["auto", "pdflatex", "xelatex", "lualatex"])
@@ -639,6 +735,8 @@ def main(argv=None):
         return cmd_diagnose(a.inventory, a.out)
     if a.cmd == "fix":
         return cmd_fix(a.inventory, a.diagnostics, a.out_dir, a.draft)
+    if a.cmd == "sync-edits":
+        return cmd_sync_edits(a.inventory, a.fixed_dir, a.draft, a.reason)
     if a.cmd == "compile":
         return cmd_compile(a.tex, a.engine, a.out_dir, a.report)
     return 0

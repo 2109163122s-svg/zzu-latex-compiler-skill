@@ -156,13 +156,41 @@ def parse_tex_file(path: str, base_dir: str) -> dict:
     }
 
 
+MATERIAL_EXTS = {".md", ".txt", ".json", ".csv", ".tsv", ".pdf"}
+FIGURE_EXTS = {".png", ".jpg", ".jpeg", ".eps", ".svg"}
+
+
+def extract_material_text(path: str) -> tuple[dict | None, int, dict]:
+    ext = os.path.splitext(path)[1].lower()
+    bn = os.path.basename(path)
+    if ext == ".pdf":
+        try:
+            import fitz  # type: ignore
+            doc = fitz.open(path)
+            if doc.is_encrypted:
+                return None, 5, {"fatal": "encrypted", "path": path, "message": "Encrypted PDF requires password"}
+            pages = [p.get_text("text").strip() for p in doc]
+            doc.close()
+            txt = "\n\n".join(x for x in pages if x)
+            if not txt.strip():
+                return None, 4, {"fatal": "no_text", "path": path, "message": "Scanned PDF without extractable text layer"}
+            return {"file": bn, "sha256_16": sha256_16(path), "format": "pdf", "pages": len(pages), "text": txt[:40000]}, 0, {}
+        except ImportError:
+            return None, 3, {"fatal": "no_backend", "path": path, "message": "pymupdf not installed for PDF extraction"}
+    raw = open(path, encoding="utf-8", errors="replace").read()
+    return {"file": bn, "sha256_16": sha256_16(path), "format": ext.lstrip("."), "chars": len(raw), "text": raw[:40000]}, 0, {}
+
+
 def cmd_inspect(input_dir: str, out_path: str | None) -> int:
     info = {
         "input_dir": os.path.abspath(input_dir),
+        "mode": "repair_or_adapt",
         "tex_files": [],
         "bib_files": [],
         "cls_sty_files": [],
         "log_files": [],
+        "source_material_files": [],
+        "figure_files": [],
         "asset_files": [],
         "instruction_files": [],
         "main_tex": None,
@@ -193,6 +221,10 @@ def cmd_inspect(input_dir: str, out_path: str | None) -> int:
                     info["cls_sty_files"].append(entry)
                 elif ext in LOG_EXTS:
                     info["log_files"].append(entry)
+                elif ext in MATERIAL_EXTS:
+                    info["source_material_files"].append(entry)
+                elif ext in FIGURE_EXTS:
+                    info["figure_files"].append(entry)
                 else:
                     info["asset_files"].append(entry)
     except PermissionError as exc:
@@ -207,6 +239,7 @@ def cmd_inspect(input_dir: str, out_path: str | None) -> int:
             break
     if not info["main_tex"] and info["tex_files"]:
         info["main_tex"] = sorted(info["tex_files"], key=lambda x: -x["bytes"])[0]["path"]
+    info["mode"] = "repair_or_adapt" if info["main_tex"] else "author_from_materials"
 
     cp = next((f["path"] for f in info["instruction_files"] if os.path.basename(f["path"]).lower() == "case.json"), None)
     if cp and os.path.exists(cp):
@@ -222,7 +255,7 @@ def cmd_inspect(input_dir: str, out_path: str | None) -> int:
         os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
         json.dump(info, open(out_path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 
-    if not (info["tex_files"] or info["bib_files"] or info["instruction_files"]):
+    if not (info["tex_files"] or info["bib_files"] or info["source_material_files"] or info["instruction_files"]):
         print(json.dumps({"fatal": "empty_input", "input_dir": os.path.abspath(input_dir)}, ensure_ascii=False, indent=2))
         return 4
 
@@ -230,8 +263,65 @@ def cmd_inspect(input_dir: str, out_path: str | None) -> int:
     return 0
 
 
-def cmd_parse(tex_path: str, bib_paths: list[str], log_paths: list[str], out_dir: str) -> int:
+def cmd_parse(tex_path: str | None, bib_paths: list[str], log_paths: list[str], mat_paths: list[str], input_dir: str | None, out_dir: str) -> int:
     os.makedirs(out_dir, exist_ok=True)
+    materials = []
+    for mp in mat_paths:
+        if not os.path.exists(mp):
+            err = {"fatal": "not_found", "path": mp}
+            json.dump(err, open(os.path.join(out_dir, "quality.json"), "w", encoding="utf-8"), indent=2)
+            print(json.dumps(err))
+            return 2
+        m_doc, m_rc, m_err = extract_material_text(mp)
+        if m_doc is None:
+            json.dump(m_err, open(os.path.join(out_dir, "quality.json"), "w", encoding="utf-8"), indent=2)
+            print(json.dumps(m_err))
+            return m_rc
+        materials.append(m_doc)
+
+    authoring_mode = False
+    if not tex_path:
+        if not materials and not input_dir:
+            err = {"fatal": "not_found", "message": "Either --tex or --materials/--input-dir is required"}
+            json.dump(err, open(os.path.join(out_dir, "quality.json"), "w", encoding="utf-8"), indent=2)
+            print(json.dumps(err))
+            return 2
+        authoring_mode = True
+        starter_dir = os.path.join(out_dir, "starter")
+        os.makedirs(starter_dir, exist_ok=True)
+        src_root = os.path.abspath(input_dir) if input_dir and os.path.isdir(input_dir) else (os.path.dirname(os.path.abspath(mat_paths[0])) if mat_paths else starter_dir)
+        # Copy any .bib / .cls / .sty / figures into starter_dir
+        cls_name = "article"
+        for dp, _, fns in os.walk(src_root):
+            for fn in sorted(fns):
+                if fn.lower().endswith((".bib", ".cls", ".sty", ".bst", ".png", ".pdf", ".jpg", ".jpeg", ".eps")):
+                    sp = os.path.join(dp, fn)
+                    rel_s = os.path.relpath(sp, src_root)
+                    if fn.lower().endswith(".pdf") and any(os.path.abspath(sp) == os.path.abspath(m) for m in mat_paths):
+                        continue
+                    dp_out = os.path.join(starter_dir, rel_s)
+                    os.makedirs(os.path.dirname(os.path.abspath(dp_out)), exist_ok=True)
+                    if os.path.abspath(sp) != os.path.abspath(dp_out):
+                        import shutil
+                        shutil.copy2(sp, dp_out)
+                    if fn.lower().endswith(".cls") and cls_name == "article":
+                        cls_name = os.path.splitext(fn)[0]
+        has_cjk = any(re.search(r"[\u4e00-\u9fff]", m.get("text", "")) for m in materials)
+        starter_lines = [
+            f"\\documentclass{{{cls_name}}}",
+            *(["\\usepackage[UTF8]{ctex}"] if has_cjk else []),
+            "\\usepackage{amsmath,amssymb}",
+            "\\usepackage{booktabs}",
+            "\\usepackage{graphicx}",
+            "\\usepackage{hyperref}",
+            "\\begin{document}",
+            "\\section{Introduction}",
+            "Starter scaffold initialized from provided source materials.",
+            "\\end{document}",
+        ]
+        tex_path = os.path.join(starter_dir, "main.tex")
+        open(tex_path, "w", encoding="utf-8").write("\n".join(starter_lines) + "\n")
+
     if not os.path.exists(tex_path):
         err = {"fatal": "not_found", "path": tex_path}
         json.dump(err, open(os.path.join(out_dir, "quality.json"), "w", encoding="utf-8"), indent=2)
@@ -301,6 +391,7 @@ def cmd_parse(tex_path: str, bib_paths: list[str], log_paths: list[str], out_dir
 
     inv = {
         "schema": "weekly-skill.latex_inventory/1",
+        "authoring_mode": authoring_mode,
         "base_dir": base_dir,
         "main_file": os.path.basename(tex_path),
         "files_count": len(parsed_files),
@@ -311,22 +402,28 @@ def cmd_parse(tex_path: str, bib_paths: list[str], log_paths: list[str], out_dir
         "bib_entries": bib_entries,
         "local_cls_sty": local_cls,
         "logs": logs,
+        "source_materials": [{"file": m["file"], "sha256_16": m["sha256_16"], "format": m["format"]} for m in materials],
     }
     json.dump(inv, open(os.path.join(out_dir, "tex_inventory.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+    if materials:
+        json.dump(materials, open(os.path.join(out_dir, "source_materials_extract.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 
     scaffold = {"tex_edits": []}
     json.dump(scaffold, open(os.path.join(out_dir, "work_scaffold.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 
     digest = [
         f"# LaTeX Project Digest (`{os.path.basename(tex_path)}`)\n",
-        f"- Files: **{len(parsed_files)}**, Total Lines: **{total_lines}**, Bib Entries: **{len(bib_entries)}**",
+        f"- Mode: **{'author_from_materials' if authoring_mode else 'repair_or_adapt'}**",
+        f"- Files: **{len(parsed_files)}**, Total Lines: **{total_lines}**, Bib Entries: **{len(bib_entries)}**, Materials: **{len(materials)}**",
         f"- Local `.cls`/`.sty`: `{local_cls}`",
     ]
     if missing_subfiles:
         digest.append(f"- Missing subfiles: `{missing_subfiles}`")
+    for m in materials:
+        digest.append(f"\n## Material: `{m['file']}` (`{m['format']}`)\n\n{m['text'][:2500]}")
     open(os.path.join(out_dir, "digest.md"), "w", encoding="utf-8").write("\n".join(digest) + "\n")
 
-    print(json.dumps({"out": os.path.abspath(out_dir), "files": len(parsed_files), "total_lines": total_lines, "bib_entries": len(bib_entries), "missing_subfiles": len(missing_subfiles)}, ensure_ascii=False, indent=2))
+    print(json.dumps({"out": os.path.abspath(out_dir), "authoring_mode": authoring_mode, "main_tex": os.path.abspath(tex_path), "files": len(parsed_files), "total_lines": total_lines, "bib_entries": len(bib_entries), "materials": len(materials), "missing_subfiles": len(missing_subfiles)}, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -338,16 +435,18 @@ def main(argv=None):
     pi.add_argument("--out", default=None)
 
     pp = sub.add_parser("parse")
-    pp.add_argument("--tex", required=True)
+    pp.add_argument("--tex", default=None)
     pp.add_argument("--bib", nargs="*", default=[])
     pp.add_argument("--log", nargs="*", default=[])
+    pp.add_argument("--materials", nargs="*", default=[])
+    pp.add_argument("--input-dir", default=None)
     pp.add_argument("--out", default="/app/work/parsed")
 
     a = ap.parse_args(argv)
     if a.cmd == "inspect":
         return cmd_inspect(a.input_dir, a.out)
     if a.cmd == "parse":
-        return cmd_parse(a.tex, a.bib, a.log, a.out)
+        return cmd_parse(a.tex, a.bib, a.log, a.materials, a.input_dir, a.out)
     return 0
 
 

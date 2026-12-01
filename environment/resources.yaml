@@ -1,12 +1,15 @@
-schema: weekly-skill.resources/1
-name: zzu-latex-compiler-skill
-version: "1.2.0"
-entry_skill: SKILL.md
+skill:
+  name: weekly-skill
+  version: 1.3.0
+  domain: latex-writing-and-compilation
+  entrypoint: ../SKILL.md
 runtime:
-  python: "3.10+"
-  optional_python_packages:
+  python: ">=3.10"
+  required_packages: []
+  optional_packages:
     - pymupdf
-  optional_tex_binaries:
+    - pypdf
+  optional_system_tools:
     - pdflatex
     - xelatex
     - lualatex
@@ -14,10 +17,17 @@ runtime:
     - biber
     - latexmk
     - chktex
-  notes: "All static AST, package-conflict, multi-line table-column, cross-reference, bibliography-wiring, and 7-dimension verification scripts run with Python standard library only. Real multi-pass compilation runs automatically when TeX binaries are present in PATH and honestly reports static_ast_only when absent."
-paths:
-  skill_root_container: /skills/weekly-skill
-  skill_root_local: ./submission
-  scripts_dir: scripts
-  references_dir: references
-  examples_dir: examples
+bundled_resources:
+  latex_rules: ../references/latex_rules.json
+  field_dictionary: ../references/field_dictionary.md
+  method: ../references/method.md
+  failure_modes: ../references/failure_modes.md
+  benchmark_results: ../references/benchmark_results.md
+  real_ab: ../references/real_ab.md
+  scripts:
+    - ../scripts/ingest_latex.py
+    - ../scripts/latex_engine.py
+    - ../scripts/verify_latex.py
+    - ../scripts/make_result.py
+    - ../scripts/benchmark_compare.py
+    - ../scripts/selftest.py
