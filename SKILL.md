@@ -1,96 +1,68 @@
 ---
 name: weekly-skill
-description: Deterministic LaTeX writing, template migration, multi-file project ingestion, root-cause error diagnosis & minimal repair, preamble/package conflict & duplicate load resolution, bibliography wiring, multi-line table/math/cross-ref validation, line-offset diff syncing, CJK/multi-pass compilation with PDF/PNG previews, and 7-dimension verification skill. Use whenever a task involves writing, migrating, fixing, refactoring, validating, or compiling LaTeX manuscripts.
+description: 对真实 LaTeX 工程完成任务修改、安全副本编译、日志驱动的最小修复与多遍重编译，交付可编辑源码、真实 PDF/日志、引用与参考文献核验、来源和变更记录；无 TeX 时诚实降级。
 ---
 
-# 写作13｜LaTeX 写作与编译（`1.6.0`）：结构诊断、模板迁入、最小修复与可复现构建
+# 写作13｜LaTeX 写作与编译
 
-本 Skill 面向科研 LaTeX 工程修复、模板适配与从科研材料（Markdown / `.txt` / `.json` / `.csv` / PDF）起草编译任务，围绕四大交付准则构建确定性闭环：
-1. **编译得通（`latex_engine.py diagnose / compile`）**：不卡在 `.log` 第一条级联报错，按导言区→环境→公式→跨行表格→交叉引用→文献库全量定位根因；自动识别中英双语（`xelatex`）与 `bibtex`/`biber` 执行多轮收敛并渲染 PDF/PNG 页面预览；无 TeX 发行版时诚实降级为 `static_ast_only`。
-2. **改得对（`latex_engine.py fix / sync-edits`）**：修复宏包互斥与重复加载、`hyperref` 顺序、`\begin`/`\end` 错配、跨物理多行 `tabular`（含 `\multicolumn`）与 `\bibliographystyle`；Agent 完成任务特定的公式、三线表、双语或模板必填项编辑后，通过 `sync-edits` 自动生成与原稿逐行对齐的 `tex_edits[]`（含 `original_span` → `fixed_span` 偏移）。
-3. **交得可用（`make_result.py finalize`）**：同步交付可继续编辑的 `main.tex`、`fixed_sources/`（递归保留子目录 `.tex`/`.bib`/`.cls`/图档）、全契约 `result.json`（含 `fact_and_source_mapping` 事实溯源）与真实编译预览。
-4. **复现得了（`build_report.md`）**：自动记录引擎选择、多轮收敛命令（如 `pdflatex → bibtex → pdflatex ×2` 或 `xelatex`）、行偏移映射及未决外部依赖（`unresolved_issues[]`）。
+## 目标与优先级
 
----
+读取 `/input/case.json`、`/input/task.md` 及实际材料，在 `/app/output` 交付**完成任务的工程**，而非只给诊断。优先级依次为：任务要求和科学事实 > 可编辑完整源码 > 实际编译与修复 > 引用/参考文献/收敛核验 > 结构化证据。不得修改 `/input`，不得安装依赖，不得把示例当作案例答案。
 
-## 执行前路径约定（每段命令自洽定位 `SKILL_DIR`）
+## 正常流程（四条命令）
 
-```bash
-SKILL_DIR="/skills/weekly-skill"
-[ -f "$SKILL_DIR/scripts/ingest_latex.py" ] || SKILL_DIR="$(cd "$(dirname "$(find /skills /app . -maxdepth 4 -name 'ingest_latex.py' 2>/dev/null | head -n 1)")/.." && pwd)"
-```
+1. 清点真实输入和合同：
 
----
+   ```bash
+   python3 /skills/weekly-skill/resources/harbor_case.py inspect --case /input/case.json --task /input/task.md --out /app/work/context.json
+   ```
 
-## 6 步确定性工作流（64 次请求 / 900 秒预算）
+   阅读 `task.md`、`context.json` 和实际工程。按任务指定主文件；否则寻找含 `\documentclass` 的入口，结合 `\input`/`\include` 判断根目录。不得仅凭文件名猜测内容。记录模板、引擎、字体、参考文献和交付约束。
 
-### Step 1：探测 `/input` 工程模式与契约并初始化诚实骨架（预算 ≤ 3 次请求）
-```bash
-SKILL_DIR="/skills/weekly-skill"
-[ -f "$SKILL_DIR/scripts/ingest_latex.py" ] || SKILL_DIR="$(cd "$(dirname "$(find /skills /app . -maxdepth 4 -name 'ingest_latex.py' 2>/dev/null | head -n 1)")/.." && pwd)"
-mkdir -p /app/work /app/output
-python3 "$SKILL_DIR/scripts/ingest_latex.py" inspect --input-dir /input --out /app/work/case_brief.json
-python3 "$SKILL_DIR/scripts/make_result.py" init --case /input/case.json --out /app/output/result.json
-```
-- 阅读 `/input/task.md` 与 `/app/work/case_brief.json`（识别 `mode`: `repair_or_adapt` 已有 `.tex` 修复/迁入，或 `author_from_materials` 从科研材料起草 `.tex`）。
-- 异常退出码：`rc=2` 路径不存在、`rc=4` 空目录、`rc=5` 权限不足。
+2. 建立安全副本并做首次真实构建（按实际路径替换工程与主文件）：
 
-### Step 2：建立行级原文基线与科研材料提取（预算 ≤ 3 次请求）
-```bash
-SKILL_DIR="/skills/weekly-skill"
-[ -f "$SKILL_DIR/scripts/ingest_latex.py" ] || SKILL_DIR="$(cd "$(dirname "$(find /skills /app . -maxdepth 4 -name 'ingest_latex.py' 2>/dev/null | head -n 1)")/.." && pwd)"
-# 若已有主 .tex：
-python3 "$SKILL_DIR/scripts/ingest_latex.py" parse --tex "$MAIN_TEX" [--materials ...] --out /app/work/parsed
-# 若无初始 .tex（从材料起草模式）：
-python3 "$SKILL_DIR/scripts/ingest_latex.py" parse --input-dir /input --materials <MATERIAL_FILES...> --out /app/work/parsed
-```
-- 递归解析 `\input`/`\include` 子文件、子目录 `.bib`、`.cls` 与 `.log`，生成 `tex_inventory.json` 与 `digest.md`。
+   ```bash
+   python3 /skills/weekly-skill/resources/latex_build.py --project /input/project --main main.tex --case /input/case.json --task /input/task.md --outdir /app/output --engine pdflatex --attempt initial
+   ```
 
-### Step 3：全量根因诊断与确定性安全修复（预算 ≤ 4 次请求）
-```bash
-SKILL_DIR="/skills/weekly-skill"
-[ -f "$SKILL_DIR/scripts/latex_engine.py" ] || SKILL_DIR="$(cd "$(dirname "$(find /skills /app . -maxdepth 4 -name 'latex_engine.py' 2>/dev/null | head -n 1)")/.." && pwd)"
-python3 "$SKILL_DIR/scripts/latex_engine.py" diagnose --inventory /app/work/parsed/tex_inventory.json --out /app/work/diagnostics.json
-python3 "$SKILL_DIR/scripts/latex_engine.py" fix --inventory /app/work/parsed/tex_inventory.json --diagnostics /app/work/diagnostics.json --out-dir /app/work/fixed --draft /app/work/latex_draft.json
-```
-- 自动修复 `package_conflict`（支持同一 `\usepackage{a,b}` 行内精细剥离冲突包而不误删同列合法包）、`duplicate_package_load`、`package_order_violation`（`hyperref` 置后）、`missing_required_package`、`unbalanced_environment`、`label_before_caption`（跨行或带注释 `\caption` 安全后移 `\label`）、`unresolved_bibliography`、`missing_bibliographystyle` 及 `.bib` 未转义 `&`（`unescaped_bib_ampersand`）；对 `template_package_conflict` 采用非破坏性告警提示，避免误删模板特定参数包。
+   任务或模板指定引擎时从其指定；中文/`ctex`/`fontspec` 通常选 `xelatex`，不要为绕过错误擅自换模板。构建器先复制并校验源文件，再只编译 `/app/output/source-copy`；`latexmk` 优先，否则执行引擎及必要的 `biber`/`bibtex` 和至多四遍引擎。若 `latexmk` 因缺少 Perl 等脚本引擎无法启动，保留并标记该失败命令为 `superseded`，在真实引擎存在时自动回退到直接构建。编译失败仍保存源码和日志，不应中断后续修复。
 
-### Step 4：按 `task.md` 完成内容/公式/三线表/模板编辑并同步行级差异（预算 ≤ 15 次请求）
-- 对照 `/input/task.md` 与原科研材料，在 `/app/work/fixed/` 下完成题目要求的全部具体写作或改稿动作（如模板必填项 `\title`/`\author`/摘要、多行对齐公式与 `\label`/`\eqref`、`booktabs` 三线表列宽与数值核对、双语段落等），**严禁新增材料外事实或编造数值/引用**。
-- 完成手工/智能编辑后，必须运行 `sync-edits` 自动生成与 `tex_inventory.json` 100% 对齐的 `original`、`original_span` → `fixed_span` 与 `lines_added`：
-```bash
-python3 "$SKILL_DIR/scripts/latex_engine.py" sync-edits --inventory /app/work/parsed/tex_inventory.json --fixed-dir /app/work/fixed --draft /app/work/latex_draft.json --reason "Fulfilled task.md requirements and repaired LaTeX structure"
-```
+3. **直接编辑 `source-copy` 完成任务并修复，然后重建现有副本：**
 
-### Step 5：环境感知多轮编译与 7 维确定性门禁（预算 ≤ 8 次请求）
-```bash
-SKILL_DIR="/skills/weekly-skill"
-[ -f "$SKILL_DIR/scripts/verify_latex.py" ] || SKILL_DIR="$(cd "$(dirname "$(find /skills /app . -maxdepth 4 -name 'verify_latex.py' 2>/dev/null | head -n 1)")/.." && pwd)"
-python3 "$SKILL_DIR/scripts/latex_engine.py" compile --tex /app/work/fixed/main.tex --engine auto --out-dir /app/work/build --report /app/work/compile_report.json
-python3 "$SKILL_DIR/scripts/verify_latex.py" /app/work/parsed/tex_inventory.json /app/work/latex_draft.json --compile-report /app/work/compile_report.json --out /app/work/qa_report.json --strict
-```
-- 若 `compile_status == "failed"` 或 `verify_latex.py` 返回 `rc=1`（如 `original_mismatch`、`empty_fixed_sources`、`unclosed_math_delimiter`、`unbalanced_left_right`、`template_package_conflict`、`label_before_caption`、`table_column_mismatch`、`unresolved_ref_key`、`unresolved_cite_key`、`duplicate_bib_key`、`unescaped_bib_ampersand`、`compile_failed`），定位报错行修改 `/app/work/fixed/`，重跑 `sync-edits → compile → verify_latex` 直至 `all_passed: true`。
+   ```bash
+   python3 /skills/weekly-skill/resources/latex_build.py --project /input/project --main main.tex --case /input/case.json --task /input/task.md --outdir /app/output --engine pdflatex --rebuild --attempt final
+   ```
 
-### Step 6：导出全契约 `result.json`、可编辑源码、预览图与复现报告并终检（预算 ≤ 4 次请求）
-```bash
-SKILL_DIR="/skills/weekly-skill"
-[ -f "$SKILL_DIR/scripts/make_result.py" ] || SKILL_DIR="$(cd "$(dirname "$(find /skills /app . -maxdepth 4 -name 'make_result.py' 2>/dev/null | head -n 1)")/.." && pwd)"
-python3 "$SKILL_DIR/scripts/make_result.py" finalize \
-  --case /input/case.json \
-  --inventory /app/work/parsed/tex_inventory.json \
-  --diagnostics /app/work/diagnostics.json \
-  --draft /app/work/latex_draft.json \
-  --compile-report /app/work/compile_report.json \
-  --qa /app/work/qa_report.json \
-  --out /app/output/result.json
-python3 "$SKILL_DIR/scripts/make_result.py" validate --case /input/case.json --result /app/output/result.json
-```
+   `--rebuild` 不会重新覆盖模型修改。若仍需修复，可再次编辑并以 `repair2` 等新 attempt 重建；不要重新运行首次复制来“修复”。每次根据真实最终日志核验，而不是只看退出码。
 
----
+4. 完成结果字段与说明后，绑定全部实际产物：
 
-## 红线约束与异常处置手册
-- **禁止篡改 `original` 或交付空目录**：`tex_edits[].original` 须与 `tex_inventory.json` 逐行一致；空 `fixed_sources/` 触发硬错误 `empty_fixed_sources`。
-- **禁止隐瞒静态不可判定项**：含 `\multirow` 的复杂表格触发 `table_columns_unverifiable` 告警，须保留在 `unresolved_issues[]` 且对应自检项记 `warn`，不得冒充已校验。
-- **禁止编造缺失资源或编译状态**：缺失私有 `.cls`、字体、外部图档或 `.bib` 条目一律如实写入 `unresolved_issues[]`；无 TeX 编译器时必须保持 `compilation_verified: false` 与 `verification_scope: "static_ast_only"`。
-- **加密/扫描件材料处置**：加密 PDF（`rc=5`）通过 `finalize --answers '{"status":"refused","status_reason":"encrypted PDF"}'` 落盘；纯扫描无文字层（`rc=4`）记 `status: "undeterminable"`。
-- **零占位符**：严禁残留 `TODO` / `TBD` / `FIXME` / `XXX` / `PLACEHOLDER`。
+   ```bash
+   python3 /skills/weekly-skill/resources/harbor_case.py finalize --case /input/case.json --task /input/task.md --output-dir /app/output
+   ```
+
+   finalize 因未填合同字段返回 1 时，产物仍保留；补齐字段再执行，不要伪填或删除证据。
+
+## 在首次与最终构建之间必须做的工作
+
+- 先逐项完成任务要求的写作、改写、公式、表格、模板必填项、双语或结构化动作；诊断不能替代产物。保留工程结构、可维护宏和必要 `.bib`/类/样式/图片资源。
+- 阅读 `result.json` 的 `errors`、`warnings`、`static_issues` 与 `artifacts.analysis_log`，从最早根因及后续独立错误入手；打开日志所指实际文件和上下文，做最小、语义保持的修复并立即重编译验证。
+- 未定义命令：核对拼写、参数和宏包，不编造空宏掩盖错误。缺文件：核对相对路径和已提供材料；缺类、宏包或字体时不得安装，保留日志并标记限制。
+- 数学、括号和环境：修复真实定界符、配对和列对齐，不改变符号含义、数值、编号意图。表格不得靠缩小或裁切掩盖错误。
+- 引用：重复标签须连同所有引用一致修改；缺失引文只能使用材料中已有条目或明确标缺口，不编造文献。核对 `.aux`/`.bbl`、最终日志中的 undefined/rerun，以及静态映射；多遍后仍不收敛必须标 `partial`。
+- 若错误来自级联，修根因后重跑，不逐条盲改。脚本建议只是候选，模型负责实际编辑；任何脚本失败都不能成为不交付可编辑源码的理由。
+
+## 完整交付与真实状态
+
+始终保留 `source-copy/`（可编辑工程）、`latex-map.json`、`result.json`、`attempts/` 和真实 `logs/`。另写 `/app/output/CHANGES.md` 与 `/app/output/SOURCES.md`：逐项对应任务，列出原文件/行或页、修改文件/行、事实与数字来源、bib 键、人工确认项和未覆盖约束。不得新增材料外事实。
+
+最终重建后更新 `result.json`，保留构建器原始证据，并做到：
+
+- 填入每个原始 `output_contract` 字段的可靠值或真实产物相对路径；已填字段从 `unpopulated_contract_fields` 移除，未知字段保留 `null` 并解释。
+- `sources` 记录来源定位，`changes` 记录语义修改及哈希变化，`uncertainty` 记录材料缺口、冲突、环境和未决问题。
+- 仅当任务逐项完成、最终真实命令成功、PDF 签名有效、无最终 TeX 错误、引用与文献无未决项且已收敛时，设 `status="complete"`、`task_complete=true`、`verification.task_requirements_reviewed=true`。否则用 `partial` 并说明缺什么。
+- `success` 仅表示真实构建核验结果，不得手改为 true。找到 TeX 且实际运行后才可交付根目录 PDF；无 TeX 时为 `compile_status="unavailable"`、`success=false`、`pdf=null`。显式 `--no-compile` 只能是 `skipped`。严禁伪造 PDF、日志、版本或编译成功。
+
+## 边界
+
+静态检查不是完整宏展开器，动态标签、条件分支和未使用文件可能需人工判断。最终日志、源映射和任务原文共同决定结论。`resources/template`、示例元数据及 `fixtures/synthetic.tex.log` 全是 **synthetic**，只用于接口演示和自测。

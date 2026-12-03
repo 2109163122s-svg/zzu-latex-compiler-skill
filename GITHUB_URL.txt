@@ -1,2 +1,1 @@
 https://github.com/2109163122s-svg/zzu-latex-compiler-skill
-SKILL.md

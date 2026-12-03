@@ -1,33 +1,28 @@
 skill:
   name: weekly-skill
-  version: 1.6.0
+  version: 1.0.0
   domain: latex-writing-and-compilation
   entrypoint: ../SKILL.md
 runtime:
   python: ">=3.10"
   required_packages: []
-  optional_packages:
-    - pymupdf
-    - pypdf
   optional_system_tools:
+    - latexmk
     - pdflatex
     - xelatex
     - lualatex
     - bibtex
     - biber
-    - latexmk
-    - chktex
 bundled_resources:
-  latex_rules: ../references/latex_rules.json
-  field_dictionary: ../references/field_dictionary.md
-  method: ../references/method.md
-  failure_modes: ../references/failure_modes.md
-  benchmark_results: ../references/benchmark_results.md
-  real_ab: ../references/real_ab.md
-  scripts:
-    - ../scripts/ingest_latex.py
-    - ../scripts/latex_engine.py
-    - ../scripts/verify_latex.py
-    - ../scripts/make_result.py
-    - ../scripts/benchmark_compare.py
-    - ../scripts/selftest.py
+  entrypoint_scripts:
+    - ../resources/harbor_case.py
+    - ../resources/latex_build.py
+    - ../resources/selftest_latex.py
+  examples:
+    - ../resources/case.example.json
+    - ../resources/task.example.md
+  templates:
+    - ../resources/template/main.tex
+    - ../resources/template/refs.bib
+  fixtures:
+    - ../resources/fixtures/synthetic.tex.log
