@@ -9,7 +9,7 @@
 - `resources/harbor_case.py`：按要求复制的 Harbor 输入清点和 `result.json` 合同收尾适配器。
 - `resources/selftest_latex.py`：无需 TeX 的正向/负向自测；也可选择执行真实 TeX 正向构建。
 - `resources/template/`、`case.example.json`、`task.example.md`：均为 **synthetic example**，只演示接口。
-- `resources/fixtures/synthetic.tex.log`：明确标注的 **synthetic bad log**，不是实际编译记录。
+- `resources/fixtures/synthetic_tex_log.txt`：明确标注的 **synthetic bad log**，不是实际编译记录。
 
 不包含正式案例、预写答案、白板或测评分数。
 

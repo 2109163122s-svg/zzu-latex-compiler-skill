@@ -50,11 +50,11 @@ def test_layout(root, checks):
     require(fields.get("name") == "weekly-skill", "layout: frontmatter name is weekly-skill", checks)
     personal_path = re.compile("C:" + r"\\Users\\" + "|/Use" + "rs/|/ho" + "me/")
     require(not any(personal_path.search(text) for text in texts.values()), "layout: no personal machine paths", checks)
-    require("SYNTHETIC" in texts[root / "resources/fixtures/synthetic.tex.log"], "layout: bad log is marked synthetic", checks)
+    require("SYNTHETIC" in texts[root / "resources/fixtures/synthetic_tex_log.txt"], "layout: bad log is marked synthetic", checks)
 
 
 def test_synthetic_log(resources, checks):
-    fixture = resources / "fixtures" / "synthetic.tex.log"
+    fixture = resources / "fixtures" / "synthetic_tex_log.txt"
     text = fixture.read_text(encoding="utf-8")
     first = lb.parse_tex_log(text, "/virtual/build")
     second = lb.parse_tex_log(text, "/virtual/build")

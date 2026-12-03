@@ -65,4 +65,4 @@ description: 对真实 LaTeX 工程完成任务修改、安全副本编译、日
 
 ## 边界
 
-静态检查不是完整宏展开器，动态标签、条件分支和未使用文件可能需人工判断。最终日志、源映射和任务原文共同决定结论。`resources/template`、示例元数据及 `fixtures/synthetic.tex.log` 全是 **synthetic**，只用于接口演示和自测。
+静态检查不是完整宏展开器，动态标签、条件分支和未使用文件可能需人工判断。最终日志、源映射和任务原文共同决定结论。`resources/template`、示例元数据及 `fixtures/synthetic_tex_log.txt` 全是 **synthetic**，只用于接口演示和自测。

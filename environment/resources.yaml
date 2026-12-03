@@ -25,4 +25,4 @@ bundled_resources:
     - ../resources/template/main.tex
     - ../resources/template/refs.bib
   fixtures:
-    - ../resources/fixtures/synthetic.tex.log
+    - ../resources/fixtures/synthetic_tex_log.txt
